@@ -14,14 +14,15 @@ Written 2026-12-26. One native app to record, transcribe, edit, clone and dub. L
 | Speech to text | tinyasr | Rust library with no dependencies, live and file modes, word timestamps, punctuation. |
 | Voice cloning and dubbing | OmniVoice through `omnivoice.cpp` | Closest voice match of the models compared, and it can generate speech at an exact length. |
 | GPU backend | Vulkan, statically linked | Works on NVIDIA, AMD and Intel without shipping CUDA DLLs (about 1 GB in the old `bin/`). |
-| AI enhancement and translation | Small local model through llama.cpp, about 4B | Same ggml runtime as OmniVoice. Optional cloud provider later. |
+| AI enhancement and translation | Gemma 4 E4B through llama.cpp | Best of nine in the one English to Brazilian Portuguese dubbing test found (one author, small test). Runs on the same ggml as OmniVoice. Apache 2.0. Optional cloud provider later. |
+| Video files | `containr` and `rusty_aac`, both in Rust | The picture is copied untouched and only the sound is written anew, inside the executable, without ffmpeg. |
 | Speaker labels | Nemotron 3 Diarization | Already used in the old app, about 100 MB. |
 
 ### What "one binary" means here
 
 - The executable contains the UI, all engines, and the English/Spanish/Italian/Portuguese speech model
   (32 MB compressed) with voice detection and language detection (6 MB). Transcription works offline on first launch.
-- OmniVoice (about 945 MB at Q8), the AI model (about 3 GB) and speaker labels download on first use,
+- OmniVoice (about 945 MB at Q8), the AI model (4.2 GB) and speaker labels download on first use,
   into one folder with a delete button.
 - `yt-dlp` stays an optional external tool, only for YouTube import. It needs frequent updates.
 
@@ -135,6 +136,46 @@ Not measured yet: how close the clone sounds to the person, which needs a human 
 - Linux (Ubuntu, without Vulkan): builds to one 91 MB executable, and the same 48 tests pass, after correcting two older
   player tests that shared one file and failed now and then. Neither the window nor speech was tried there.
 
+### Phase 4, on Windows
+
+- **A short English video was dubbed into Portuguese in sync.** Checked in the real window: a 46-second conversation of
+  two people was imported, translated, spoken in their own cloned voices, corrected in one line and exported as a video.
+- There are no recordings of real conversations in the test. The voices are of volunteers who gave them to the public
+  (CC0, kyutai/tts-voices). One video holds their real recordings, which are loose sentences. In the other, OmniVoice
+  made them say an English conversation. Both are in `samples/phase4`, which is not in git. The user listened to
+  the samples and approved the dub.
+- **Sync:** each new line starts with the old one: 0.01 s apart in the middle case and 0.06 to 0.24 s in the
+  worst of 13, over three runs. In the noisier real recordings, 0.11 s and 0.46 s. Lines end 0.2 s apart in the
+  middle case, 0.7 s in the worst: a
+  shorter line leaves a pause instead of being dragged.
+- **Not rushed:** 12 to 15.5 letters a second count as natural, and up to 1.1 times that is used freely. Beyond it, the
+  translator is asked for fewer words. In a test, tinyasr heard 1 word in 46 wrong at 17 letters a second, 3 at 19, 6 at
+  21 and 11 at 23, so nothing goes past 1.3 times. A line that still does not fit says "Too long, shorten it".
+- **Speed**, for the 46 seconds: 2 s to transcribe, 9 s to translate, 35 s to speak, 0.2 s to export. The first
+  translation ever takes about 40 s more, while the graphics driver compiles its programs. Cancel took 0.1 s in both
+  steps, but it waits for that first compilation.
+- **Translation:** each line is translated with the lines around it in view. Gemma 4 E4B was compared with Qwen3 4B on the
+  same 13 lines, by reading: Qwen3 got the meaning of two wrong and misspelt a word. What the transcription
+  mishears goes into the translation, so the lines should be read before they are spoken.
+- **The model:** when LM Studio has Gemma 4 E4B, its file is used where it is, only read, and never removed. That is what
+  all tests here used (Q4_K_M, 5.3 GB). Without it, the Models page offers a download of 4.2 GB. **That download, and that
+  smaller file, were not tried.**
+- **Video:** MP4 and MOV stay what they are, MKV and WebM become MKV. The picture's data is the same, bit by bit. A click
+  and a flash at the same moment stayed together in all of them, also when the sound starts late. Known limits: videos
+  stored in fragments are refused with a reason, the original sound is not kept as a second track, and in MP4 with Opus
+  sound, which is rare, the new sound was 13 ms early.
+- On the graphics card the translator takes about 4 GB and the voice about 1.6 GB, never both at once. On the processor
+  alone, dubbing was not tried.
+- Only Portuguese was tried as the target. Spanish and Italian are offered too.
+- The dub covers the whole recording as it was imported, without the editor's cuts, because a video keeps its length.
+- `app/vendor/llama.cpp` holds only its `src` and `include`, at commit 72a780e, the one the ggml in `omnivoice.cpp` comes
+  from. Update both together.
+- There is a command without a window too: `cyber-transcript dub talk.mp4 --to pt --out talk-pt.mp4`.
+- Release build: one 128 MB executable, needing only Windows and the graphics driver. Run alone from an empty folder, it
+  dubbed the whole video. All 60 tests pass, and one more that needs the voice model.
+- Linux (Ubuntu, without Vulkan): builds to one 97 MB executable, and the same 60 tests pass. Neither the window nor
+  dubbing was tried there.
+
 ## Cloning model comparison
 
 | Model | Portuguese voice similarity | Portuguese word errors | Weights licence | Verdict |
@@ -244,14 +285,13 @@ app/
     core/     project format, clip list, undo, library (no UI, fully testable)
     audio/    capture, playback, decode, resample, waveform peaks
     speech/   tinyasr, language detection, speaker labels
-    voice/    omnivoice.cpp bindings, voices, dubbing
-    llm/      llama.cpp bindings, enhancement, translation
+    voice/    omnivoice.cpp bindings
+    llm/      llama.cpp bindings
     ui/       GPUI
   src/main.rs window by default, `serve` for headless
 ```
 
-- OmniVoice and llama.cpp must share **one** copy of ggml, or static linking will clash. `omnivoice.cpp` supports this
-  with `GGML_SOURCE_DIR`.
+- OmniVoice and llama.cpp share **one** copy of ggml, the one in `omnivoice.cpp`. Two would clash.
 - Audio capture code from the old GPUI app is worth reusing. The Whisper code is not.
 
 ## Phases

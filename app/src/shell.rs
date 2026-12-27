@@ -4,6 +4,7 @@
 mod pilot;
 
 use crate::bench::Bench;
+use crate::dub::{DubEvent, DubView};
 use crate::editor::{Editor, EditorEvent};
 use crate::job::{self, Found, Heard};
 use crate::models::{self, Model};
@@ -12,7 +13,7 @@ use crate::recording::{RecordEvent, RecordView};
 use crate::settings::{Settings, data_dir};
 use crate::speak::Job;
 use crate::theme::{self, Palette, ROW_HEIGHT, SIDEBAR_WIDTH, TOOLBAR_HEIGHT};
-use crate::ui::{button, card, icon, tool};
+use crate::ui::{button, card, choice, choices, icon, tool};
 use crate::view::clock;
 use crate::voices::{VoicesEvent, VoicesView, title};
 use ct_audio::{ENDINGS, Wav};
@@ -104,6 +105,9 @@ pub struct Shell {
     editor: Option<(Entity<Editor>, Subscription)>,
     record: Entity<RecordView>,
     voices: Entity<VoicesView>,
+    dub: Entity<DubView>,
+    /// The Voices area shows the dub, not the text to speech.
+    dubbing: bool,
     /// The form for a voice from the selection in the editor.
     new_voice: Option<(Entity<NewVoice>, Subscription)>,
     fetches: Vec<Fetch>,
@@ -177,7 +181,21 @@ impl Shell {
         });
         let record = cx.new(|cx| RecordView::new(library.clone(), settings.from, start.pretend, cx));
         let voices = cx.new(|cx| VoicesView::new(&data, window, cx));
+        let dub = {
+            let (store, jobs) = (voices.read(cx).store.clone(), voices.read(cx).sender());
+            cx.new(|cx| DubView::new(&data, store, jobs, cx))
+        };
         let subscriptions = vec![
+            cx.subscribe_in(&dub, window, |this, _, e: &DubEvent, window, cx| match e {
+                DubEvent::Notice(s) => this.say(s.clone(), cx),
+                DubEvent::Choose => this.choose(true, window, cx),
+                DubEvent::Listen(dir, name) => this.transcribe(dir.clone(), name.clone(), cx),
+                DubEvent::Models => {
+                    this.area = Area::Models;
+                    this.say("Dubbing needs two models: one translates, the other speaks. Download them here once.", cx);
+                }
+            }),
+            cx.observe(&dub, |_, _, cx| cx.notify()),
             cx.subscribe_in(&voices, window, |this, _, e: &VoicesEvent, window, cx| match e {
                 VoicesEvent::Notice(s) => this.say(s.clone(), cx),
                 VoicesEvent::Models => {
@@ -249,6 +267,8 @@ impl Shell {
             editor: None,
             record,
             voices,
+            dub,
+            dubbing: false,
             new_voice: None,
             fetches: vec![],
             sure_model: None,
@@ -271,7 +291,7 @@ impl Shell {
         shell.list(cx);
         shell.recover(cx);
         if let Some(file) = start.file {
-            shell.bring_in(vec![file], window, cx);
+            shell.bring_in(vec![file], false, window, cx);
         }
         shell
     }
@@ -304,6 +324,7 @@ impl Shell {
     /// What must not be lost when the window closes.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.record.update(cx, |r, _| r.close());
+        self.dub.update(cx, |d, _| d.close());
         self.voices.update(cx, |v, _| v.close());
         self.close_editor(cx);
     }
@@ -347,29 +368,30 @@ impl Shell {
 
     // Bringing files in.
 
-    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for files, to edit or to dub.
+    fn choose(&mut self, dub: bool, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: true,
+            multiple: !dub,
             prompt: Some("Import".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
-                this.update_in(cx, |this, window, cx| this.bring_in(paths, window, cx)).ok();
+                this.update_in(cx, |this, window, cx| this.bring_in(paths, dub, window, cx)).ok();
             }
         })
         .detach();
     }
 
     /// Imports files one after the other. The first one opens; all are transcribed.
-    fn bring_in(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn bring_in(&mut self, paths: Vec<PathBuf>, dub: bool, window: &mut Window, cx: &mut Context<Self>) {
         for (i, path) in paths.into_iter().enumerate() {
             let name: SharedString = path.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
             self.imports += 1;
             let id = self.imports;
             self.importing.push((id, name.clone(), 0.0));
-            if i == 0 {
+            if i == 0 && !dub {
                 self.area = Area::Editor;
                 self.opening += 1;
                 self.opening_name = Some(name.clone());
@@ -417,12 +439,14 @@ impl Shell {
                                     this.transcribe(dir.clone(), name.clone(), cx);
                                 }
                             }
-                            if mine {
+                            if dub {
+                                this.show_dub(dir, name, cx);
+                            } else if mine {
                                 this.open(dir, name, window, cx);
                             }
                         }
                         Err(e) => {
-                            if mine {
+                            if mine && !dub {
                                 this.opening_name = None;
                             }
                             this.say(format!("{name}: {e}"), cx);
@@ -434,6 +458,15 @@ impl Shell {
             })
             .detach();
         }
+        cx.notify();
+    }
+
+    /// Shows a recording line by line, to dub it.
+    fn show_dub(&mut self, dir: PathBuf, name: SharedString, cx: &mut Context<Self>) {
+        (self.area, self.dubbing) = (Area::Voices, true);
+        // Corrections made a moment ago count.
+        self.in_editor(&dir, cx, |e, _| e.flush());
+        self.dub.update(cx, |d, cx| d.show(dir, name, None, cx));
         cx.notify();
     }
 
@@ -529,7 +562,7 @@ impl Shell {
                     }
                 }
                 NewVoiceEvent::Saved(name) => {
-                    this.area = Area::Voices;
+                    (this.area, this.dubbing) = (Area::Voices, false);
                     this.voices.update(cx, |v, cx| {
                         v.picked = Some(name.clone());
                         v.say.update(cx, |s, cx| s.focus(window, cx));
@@ -574,7 +607,7 @@ impl Shell {
     fn open_entry(&mut self, e: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         match &e.place {
             Place::Project(dir) => self.open(dir.clone(), e.name.clone().into(), window, cx),
-            Place::Old(wav) => self.bring_in(vec![wav.clone()], window, cx),
+            Place::Old(wav) => self.bring_in(vec![wav.clone()], false, window, cx),
         }
     }
 
@@ -583,6 +616,7 @@ impl Shell {
         if self.editor.as_ref().is_some_and(|(e, _)| e.read(cx).dir == dir) {
             self.close_editor(cx);
         }
+        self.dub.update(cx, |d, cx| d.forget(&dir, cx));
         for l in self.listens.iter().filter(|l| l.dir == dir) {
             l.stop.store(true, Relaxed);
         }
@@ -690,6 +724,7 @@ impl Shell {
             Report::Done(dir, done) => {
                 let Some(i) = self.listens.iter().position(|l| l.dir == dir) else { return };
                 let l = self.listens.remove(i);
+                let good = matches!(done, Ok(Some(_)));
                 match done {
                     Ok(Some(found)) => {
                         if found.asked && found.people.len() < 2 {
@@ -714,6 +749,15 @@ impl Shell {
                     Err(e) => {
                         self.in_editor(&dir, cx, |e, _| e.progress = None);
                         self.say(format!("{}: {e}", l.name), cx);
+                    }
+                }
+                // A dub that waited for the words opens, wherever the user is now.
+                if let Some((_, name)) = self.dub.read(cx).waiting.clone().filter(|w| w.0 == dir) {
+                    if good {
+                        self.in_editor(&dir, cx, |e, _| e.flush());
+                        self.dub.update(cx, |d, cx| d.show(dir, name, None, cx));
+                    } else {
+                        self.dub.update(cx, |d, _| d.waiting = None);
                     }
                 }
                 self.list(cx);
@@ -785,11 +829,17 @@ impl Shell {
             let state = voices.part().map_or("Loading the model".into(), |p| format!("Speaking {:.0}%", p * 100.0));
             ("New speech".into(), state, voices.part())
         });
+        let dub = self.dub.read(cx);
+        let dubs = dub.busy().map(|(what, part)| (dub.name(), part.map_or("Waiting".into(), |p| format!("{what} {:.0}%", p * 100.0)), part));
         let gets = self.fetches.iter().map(|f| {
-            let name = if f.model == Model::Voices { "OmniVoice" } else { "Speaker model" };
+            let name = match f.model {
+                Model::Voices => "OmniVoice",
+                Model::Speakers => "Speaker model",
+                Model::Writer => "Translation model",
+            };
             (name.into(), format!("Downloading {:.0}%", f.part * 100.0), Some(f.part))
         });
-        let work = imports.chain(listens).chain(speaks).chain(gets).take(5).map(|(name, state, part)| {
+        let work = imports.chain(listens).chain(speaks).chain(dubs).chain(gets).take(5).map(|(name, state, part)| {
             div()
                 .px(px(8.0))
                 .py(px(6.0))
@@ -829,7 +879,22 @@ impl Shell {
     fn toolbar(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let title = AREAS.iter().find(|a| a.0 == self.area).map_or("", |a| a.1);
         let editor = self.editor.as_ref().map(|e| e.0.clone()).filter(|_| self.area == Area::Editor);
-        let name = editor.as_ref().map_or("".into(), |e| e.read(cx).name());
+        let dub = Some(self.dub.clone()).filter(|_| self.area == Area::Voices && self.dubbing);
+        let name = match (&editor, &dub) {
+            (Some(e), _) => e.read(cx).name(),
+            (_, Some(d)) => d.read(cx).name(),
+            _ => "".into(),
+        };
+        let modes = [("Text to Speech", false), ("Dub", true)].map(|(label, on)| {
+            choice("mode", label, self.dubbing == on, p).on_click(cx.listener(move |this, _, _, cx| {
+                this.dubbing = on;
+                cx.notify();
+            }))
+        });
+        let modes = (self.area == Area::Voices).then(|| choices("modes", p, modes.into()));
+        let names = self.settings.names.clone();
+        let actions = dub.filter(|d| d.read(cx).dir().is_some()).map(|d| d.update(cx, |d, cx| d.actions(names, p, cx)));
+        let again = self.area == Area::Voices && self.dubbing && self.dub.read(cx).dir().is_some() && self.dub.read(cx).busy().is_none();
         let max = if window.is_maximized() { "icons/window-restore.svg" } else { "icons/window-maximize.svg" };
         let control = |id: &'static str, path, area| {
             let close = area == WindowControlArea::Close;
@@ -861,9 +926,14 @@ impl Shell {
                     .gap(px(10.0))
                     .window_control_area(WindowControlArea::Drag)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .children(modes)
                     .child(div().min_w_0().truncate().text_color(p.secondary).child(name)),
             )
+            .children(actions)
+            .when(again, |s| s.child(button("import-dub", "Other File…", p, false).on_click(cx.listener(|this, _, w, cx| this.choose(true, w, cx)))))
             .when_some(editor, |s, e| {
+                let me = cx.entity();
+                let (dir, called) = (e.read(cx).dir.clone(), e.read(cx).name());
                 let (undo, redo) = e.read(cx).can_undo();
                 let (a, b, c, d) = (e.clone(), e.clone(), e.clone(), e.clone());
                 s.when(e.read(cx).needs_words(), |s| {
@@ -875,10 +945,11 @@ impl Shell {
                 })
                 .child(tool("undo", "icons/undo-2.svg", "Undo (Ctrl+Z)", false, undo, p).on_click(move |_, _, cx| a.update(cx, |e, cx| e.undo(cx))))
                 .child(tool("redo", "icons/redo-2.svg", "Redo (Ctrl+Y)", false, redo, p).on_click(move |_, _, cx| b.update(cx, |e, cx| e.redo(cx))))
+                .child(button("dub", "Dub…", p, false).on_click(move |_, _, cx| me.update(cx, |this, cx| this.show_dub(dir.clone(), called.clone(), cx))))
                 .child(button("export", "Export…", p, true).on_click(move |_, _, cx| c.update(cx, |e, cx| e.toggle_export(cx))))
             })
             .when(matches!(self.area, Area::Editor | Area::Library), |s| {
-                s.child(button("import", "Import…", p, false).on_click(cx.listener(|this, _, w, cx| this.choose(w, cx))))
+                s.child(button("import", "Import…", p, false).on_click(cx.listener(|this, _, w, cx| this.choose(false, w, cx))))
             })
             .child(
                 div()
@@ -906,7 +977,7 @@ impl Shell {
                 .child(div().text_color(p.secondary).child(text.into()))
                 .when(!hint.is_empty(), |s| s.child(div().text_size(px(11.0)).text_color(p.secondary).child(hint)))
                 .when(ask, |s| {
-                    s.child(div().pt(px(6.0)).child(button("choose", "Choose Files…", p, true).on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))))
+                    s.child(div().pt(px(6.0)).child(button("choose", "Choose Files…", p, true).on_click(cx.listener(|this, _, w, cx| this.choose(false, w, cx)))))
                 }),
         )
     }
@@ -1053,6 +1124,7 @@ impl Shell {
                         this.voices.read(cx).tell(Job::Warm);
                         this.say("Voices can speak now.", cx);
                     }
+                    (Ok(()), Model::Writer) => this.say("Dubs can be translated now.", cx),
                     (Err(_), _) if stop.load(Relaxed) => {}
                     (Err(e), _) => this.say(format!("Could not download: {e}"), cx),
                 }
@@ -1069,9 +1141,9 @@ impl Shell {
             self.sure_model = Some(model);
             return cx.notify();
         }
-        if model == Model::Voices {
-            if self.voices.read(cx).busy() {
-                return self.say("It is speaking right now. Try again after that.", cx);
+        if model != Model::Speakers {
+            if self.voices.read(cx).busy() || self.dub.read(cx).busy().is_some() {
+                return self.say("It is working right now. Try again after that.", cx);
             }
             self.voices.read(cx).tell(Job::Rest);
         }
@@ -1116,6 +1188,9 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| this.get_model(model, cx))),
                 );
             }
+            if model.is_borrowed(&self.data) {
+                return div().text_color(p.secondary).child("From LM Studio");
+            }
             let asked = self.sure_model == Some(model);
             div().child(
                 button(format!("remove-{id}"), if asked { "Remove from this computer" } else { "Remove" }, p, false)
@@ -1125,11 +1200,13 @@ impl Shell {
         };
         let speakers = buttons(Model::Speakers, "speakers", cx).flex_none();
         let voices = buttons(Model::Voices, "omnivoice", cx).flex_none();
+        let writer = buttons(Model::Writer, "writer", cx).flex_none();
         div().flex_1().px(px(20.0)).child(
             card(p)
                 .child(row(p, "Transcription", "tinyasr. Portuguese, English, Spanish and Italian.", true).child(div().flex_none().text_color(p.secondary).child("Inside the app")))
                 .child(row(p, "Who speaks", "Nemotron 3 Diarization by NVIDIA. Tells up to eight people apart, on this computer.", false).child(speakers))
-                .child(row(p, "Voices", "OmniVoice by k2-fsa. Speaks in a cloned voice, on this computer. Not for commercial use.", false).child(voices)),
+                .child(row(p, "Voices", "OmniVoice by k2-fsa. Speaks in a cloned voice, on this computer. Not for commercial use.", false).child(voices))
+                .child(row(p, "Translation", crate::models::WRITER_ABOUT, false).child(writer)),
         )
     }
 
@@ -1183,6 +1260,7 @@ impl Render for Shell {
             Area::Settings => self.settings(p, cx),
             Area::Record => div().flex_1().min_h_0().child(self.record.clone()),
             Area::Models => self.models(p, cx),
+            Area::Voices if self.dubbing => div().flex_1().min_h_0().child(self.dub.clone()),
             Area::Voices => div().flex_1().min_h_0().child(self.voices.clone()),
         };
         div()
@@ -1208,12 +1286,17 @@ impl Render for Shell {
             }))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 let known = |p: &PathBuf| p.extension().is_some_and(|e| ENDINGS.iter().any(|k| e.eq_ignore_ascii_case(k)));
-                let (good, bad): (Vec<_>, Vec<_>) = files.paths().iter().cloned().partition(known);
+                let (mut good, bad): (Vec<_>, Vec<_>) = files.paths().iter().cloned().partition(known);
                 if !bad.is_empty() {
                     this.say(format!("{} files are not audio or video and were left out.", bad.len()), cx);
                 }
                 if !good.is_empty() {
-                    this.bring_in(good, window, cx);
+                    // What is dropped on the dub page is dubbed.
+                    let dub = this.area == Area::Voices && this.dubbing;
+                    if dub {
+                        good.truncate(1);
+                    }
+                    this.bring_in(good, dub, window, cx);
                 }
             }))
             .child(self.sidebar(p, cx))

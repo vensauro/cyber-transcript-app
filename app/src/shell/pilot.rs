@@ -26,6 +26,7 @@ impl Shell {
                     "transcribing": app.listens.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
                     "opening": app.opening_name.as_ref().map(|n| n.as_str()),
                     "voices": app.voices.read(cx).pilot_state(),
+                    "dub": app.dub.read(cx).pilot_state(),
                     "new_voice": app.new_voice.as_ref().map(|f| json!({ "agreed": f.0.read(cx).agreed, "trouble": f.0.read(cx).trouble.as_ref().map(|t| t.as_str()) })),
                     "fetching": app.fetches.iter().map(|f| f.part).collect::<Vec<_>>(),
                     "notice": app.notice.as_ref().map(|n| n.0.as_str()),
@@ -37,6 +38,7 @@ impl Shell {
             .field("correction", |app, cx| editor(app, cx, Editor::pilot_correction).ok()?)
             .field("speaker", |app, cx| editor(app, cx, Editor::pilot_speaker).ok()?)
             .field("say", |app, cx| (app.area == Area::Voices).then(|| app.voices.read(cx).say.clone()))
+            .field("line", |app, cx| app.dub.read(cx).pilot_line())
             .field("rename", |app, cx| app.voices.read(cx).naming.as_ref().map(|n| n.1.clone()))
             .field("voice-name", |app, cx| app.new_voice.as_ref().map(|f| f.0.read(cx).name.clone()))
             .field("voice-text", |app, cx| app.new_voice.as_ref().map(|f| f.0.read(cx).text.clone()))
@@ -45,8 +47,13 @@ impl Shell {
                 app.voices.update(cx, |v, cx| v.write(id, path, cx));
                 Ok(json!({}))
             })
-            .command("import", "Bring in an audio or video file, without the system's dialog: {path}", |app, args, window, cx| {
-                app.bring_in(vec![path(args)?], window, cx);
+            .command("export-dub", "Write the dub, as its ending says (mp4, mkv, mp3, wav, srt): {path}", |app, args, _, cx| {
+                let path = path(args)?;
+                app.dub.update(cx, |d, cx| d.write(path, cx));
+                Ok(json!({}))
+            })
+            .command("import", "Bring in an audio or video file, without the system's dialog, to edit or to dub: {path, dub}", |app, args, window, cx| {
+                app.bring_in(vec![path(args)?], args["dub"].as_bool().unwrap_or(false), window, cx);
                 Ok(json!({}))
             })
             .command("export", "Write the selection or everything, as its ending says (mp3, wav, txt, srt, vtt): {path}", |app, args, _, cx| {

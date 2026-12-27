@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 gpui_kit::assets::icon_assets!(Extra, [
     Mic, AudioLines, AudioWaveform, Library, Cpu, Settings, Undo2, Redo2, Play, Pause, Repeat, Scissors, Crop,
-    SquareSplitHorizontal, Pencil, TrendingUp, TrendingDown, Volume1, Volume2, Copy, FileText, Trash, Search
+    SquareSplitHorizontal, Pencil, TrendingUp, TrendingDown, Volume1, Volume2, Copy, FileText, Trash, Search, Languages
 ]);
 
 pub struct Icons;
@@ -31,7 +31,7 @@ mod tests {
 
     #[test]
     fn every_icon_in_the_window_is_bundled() {
-        let source = [include_str!("shell.rs"), include_str!("editor.rs"), include_str!("recording.rs"), include_str!("voices.rs")].concat();
+        let source = [include_str!("shell.rs"), include_str!("editor.rs"), include_str!("recording.rs"), include_str!("voices.rs"), include_str!("dub.rs")].concat();
         let used: Vec<_> = source.split('"').filter(|s| s.starts_with("icons/") && s.ends_with(".svg")).collect();
         assert!(used.len() >= 28);
         for path in used {

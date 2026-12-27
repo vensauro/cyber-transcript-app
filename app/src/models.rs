@@ -30,12 +30,23 @@ const VOICES: [Part; 2] = [
     },
 ];
 
+const WRITER: [Part; 1] = [Part {
+    path: "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+    url: "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+    bytes: 4_215_695_776,
+    sha256: "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3",
+}];
+
+pub const WRITER_ABOUT: &str = "Gemma 4 E4B by Google. Translates dubs, on this computer. Works best on a graphics card with 8 GB.";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Model {
     /// Tells speakers apart.
     Speakers,
     /// Speaks in someone's voice.
     Voices,
+    /// Translates.
+    Writer,
 }
 
 impl Model {
@@ -43,16 +54,31 @@ impl Model {
         match self {
             Model::Speakers => &SPEAKERS,
             Model::Voices => &VOICES,
+            Model::Writer => &WRITER,
         }
     }
 
     /// Its files, when all of them are there.
     pub fn files(self, data: &Path) -> Option<Vec<PathBuf>> {
-        self.parts().iter().map(|p| p.found(data)).collect()
+        self.parts().iter().map(|p| p.found(data)).collect::<Option<_>>().or_else(|| Some(vec![self.borrowed()?]))
+    }
+
+    /// The same model as another app on this computer keeps it. It is only read, never changed or removed.
+    fn borrowed(self) -> Option<PathBuf> {
+        let home = std::env::home_dir()?.join(".lmstudio");
+        (self == Model::Writer).then(|| lm_studio(&home, 3_500_000_000))?
+    }
+
+    /// Whether it works from another app's file.
+    pub fn is_borrowed(self, data: &Path) -> bool {
+        self.parts().iter().any(|p| p.found(data).is_none()) && self.borrowed().is_some()
     }
 
     /// Bytes still to download.
     pub fn missing(self, data: &Path) -> u64 {
+        if self.borrowed().is_some() {
+            return 0;
+        }
         self.parts().iter().filter(|p| p.found(data).is_none()).map(|p| p.bytes).sum()
     }
 
@@ -64,6 +90,20 @@ impl Model {
     pub fn remove(self, data: &Path) -> std::io::Result<()> {
         self.parts().iter().filter_map(|p| p.found(data)).try_for_each(std::fs::remove_file)
     }
+}
+
+/// Gemma 4 E4B among the models of LM Studio, which keeps them as maker/model/file.
+/// A file under `least` bytes is still on its way, or squeezed too hard to translate well.
+fn lm_studio(home: &Path, least: u64) -> Option<PathBuf> {
+    let settings = std::fs::read(home.join("settings.json")).ok();
+    let settings: Option<serde_json::Value> = settings.and_then(|s| serde_json::from_slice(&s).ok());
+    let folder = settings.as_ref().and_then(|s| s["downloadsFolder"].as_str()).map_or_else(|| home.join("models"), PathBuf::from);
+    let inside = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path());
+    let fits = |p: &PathBuf| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        name.starts_with("gemma-4-e4b-it") && name.ends_with(".gguf") && p.metadata().is_ok_and(|m| m.len() >= least)
+    };
+    inside(folder).flat_map(inside).flat_map(inside).filter(fits).min()
 }
 
 /// The model that tells speakers apart, when it is there.
@@ -150,6 +190,30 @@ mod tests {
             }
         });
         (url.leak(), asked)
+    }
+
+    #[test]
+    fn a_model_of_lm_studio_is_found() {
+        let home = std::env::temp_dir().join(format!("ct-lm-{}", std::process::id()));
+        let write = |path: &str, bytes: &[u8]| {
+            let p = home.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        assert_eq!(lm_studio(&home, 5), None);
+        write("models/maker/gemma/mmproj-gemma-4-E4B-it.gguf", b"pictures");
+        write("models/maker/gemma/gemma-4-E4B-it-Q2.gguf", b"tiny");
+        write("models/maker/other/gemma-3-4b-it.gguf", b"another");
+        assert_eq!(lm_studio(&home, 5), None);
+        let own = write("models/maker/gemma/gemma-4-E4B-it-Q4_K_M.gguf", b"enough");
+        assert_eq!(lm_studio(&home, 5), Some(own));
+        // The models were moved to another folder.
+        let moved = write("elsewhere/maker/gemma/gemma-4-e4b-it-q8_0.gguf", b"enough");
+        let folder = serde_json::json!({ "downloadsFolder": home.join("elsewhere") });
+        write("settings.json", folder.to_string().as_bytes());
+        assert_eq!(lm_studio(&home, 5), Some(moved));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

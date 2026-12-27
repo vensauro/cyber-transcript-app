@@ -264,6 +264,11 @@ impl Editor {
     /// Before another recording opens or the window closes.
     pub fn close(&mut self) {
         self.player.pause();
+        self.flush();
+    }
+
+    /// Writes what was not written yet, at once.
+    pub fn flush(&mut self) {
         if std::mem::take(&mut self.dirty) || self.saving {
             if let Err(e) = Library::save(&self.dir, &self.snapshot()) {
                 eprintln!("{e}");

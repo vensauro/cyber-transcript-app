@@ -1,6 +1,7 @@
 //! Sound: files on disk, the peak pyramid that draws them, the edited result, and playing it.
 
 mod convert;
+pub mod dub;
 mod echo;
 mod fit;
 mod import;
@@ -8,6 +9,7 @@ mod mix;
 mod peaks;
 mod play;
 mod record;
+pub mod video;
 mod wav;
 
 pub use convert::{Resampler, WavWriter, resample, write_wav};

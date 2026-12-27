@@ -156,6 +156,11 @@ impl VoicesView {
         self.work.as_ref()?.part
     }
 
+    /// To give other work to the thread that has the models.
+    pub fn sender(&self) -> mpsc::Sender<Job> {
+        self.jobs.clone().expect("open until the window closes")
+    }
+
     /// The model was just downloaded, or is about to be removed.
     pub fn tell(&self, job: Job) {
         if let Some(jobs) = &self.jobs {

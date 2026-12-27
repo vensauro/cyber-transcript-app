@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod bench;
+mod dub;
+mod dubbing;
 mod editor;
 mod files;
 mod icons;
@@ -25,6 +27,7 @@ fn main() {
     let mut words = std::env::args_os().skip(1).map(|w| w.to_string_lossy().into_owned());
     let command = match words.next().as_deref() {
         Some("speak") => Some(speak::run as fn(Vec<String>) -> Result<(), String>),
+        Some("dub") => Some(dubbing::command as _),
         Some("transcribe") => Some(job::command as _),
         _ => None,
     };

@@ -6,6 +6,7 @@
 use crate::models::Model;
 use ct_audio::{Resampler, Wav, write_wav};
 use ct_core::{Take, Takes};
+use ct_llm::Writer;
 use ct_voice::{Engine, RATE, Speech, Voice};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -33,8 +34,55 @@ pub enum Job {
     Speak(Order),
     /// Lets the graphics driver compile its programs, so the first speech does not wait for that.
     Warm,
-    /// Lets go of the model and its files.
+    /// Lets go of the models and their files.
     Rest,
+    /// Other work that needs the models, such as dubbing. It tells about itself.
+    Do(Box<dyn FnOnce(&mut Machine) + Send>),
+}
+
+/// The models of the thread that speaks. Only one works at a time, so they fit a small graphics card.
+pub struct Machine {
+    data: PathBuf,
+    engine: Option<Engine>,
+    writer: Option<Writer>,
+    /// Translates with this file instead.
+    pub model: Option<PathBuf>,
+}
+
+impl Machine {
+    pub fn new(data: &Path) -> Machine {
+        Machine { data: data.into(), engine: None, writer: None, model: None }
+    }
+
+    /// The model that speaks, loaded when it is not there yet.
+    pub fn engine(&mut self) -> Result<&mut Engine, String> {
+        self.writer = None;
+        if self.engine.is_none() {
+            self.engine = Some(load_engine(&self.data, None)?);
+        }
+        self.engine.as_mut().ok_or_else(|| "no model".into())
+    }
+
+    /// The model that translates. `on` stops the loading by answering no: then there is none.
+    pub fn writer(&mut self, mut on: impl FnMut() -> bool) -> Result<Option<&mut Writer>, String> {
+        self.engine = None;
+        if self.writer.is_none() {
+            let file = self.model.clone().or_else(|| Model::Writer.files(&self.data)?.pop());
+            let file = file.ok_or("the translation model is not there. Download it under Models.")?;
+            let Some(mut w) = Writer::load(&file, &mut on)? else { return Ok(None) };
+            // The first time ever, the graphics driver compiles its programs here, for up to a minute.
+            if w.ask("Translate into Spanish.", "Good morning, everyone.", 8, on)?.is_none() {
+                return Ok(None);
+            }
+            self.writer = Some(w);
+        }
+        Ok(self.writer.as_mut())
+    }
+
+    /// Gives the memory back. After a failure the next try then starts clean.
+    pub fn rest(&mut self) {
+        (self.engine, self.writer) = (None, None);
+    }
 }
 
 pub enum Report {
@@ -44,7 +92,7 @@ pub enum Report {
     Done(Result<Option<Take>, String>),
 }
 
-fn load_voice(sound: &Path, words: &str) -> Result<Voice, String> {
+pub fn load_voice(sound: &Path, words: &str) -> Result<Voice, String> {
     let wav = Wav::open(sound).map_err(|e| format!("{}: {e}", sound.display()))?;
     let r = Resampler::new(wav.rate(), RATE);
     Ok(Voice { audio: r.file(&wav, None, 0..r.len(wav.frames())), text: words.trim().to_owned() })
@@ -59,21 +107,21 @@ fn load_engine(data: &Path, device: Option<&str>) -> Result<Engine, String> {
 
 /// Speaks one order after the other, for as long as the app runs.
 pub fn work(data: &Path, takes: &Takes, jobs: &mpsc::Receiver<Job>, tell: impl Fn(Report) -> bool) {
-    let mut engine: Option<Engine> = None;
+    let mut m = Machine::new(data);
     loop {
-        let wait = if engine.is_some() { IDLE } else { Duration::MAX };
+        let wait = if m.engine.is_some() || m.writer.is_some() { IDLE } else { Duration::MAX };
         let job = match jobs.recv_timeout(wait) {
             Ok(j) => j,
             Err(mpsc::RecvTimeoutError::Timeout) => Job::Rest,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         };
         match job {
-            Job::Rest => engine = None,
+            Job::Rest => m.rest(),
+            Job::Do(f) => f(&mut m),
             Job::Warm => {
                 let hum = (0..RATE * 2).map(|i| 0.1 * (i as f32 * 0.05).sin()).collect();
                 let s = Speech { text: "Hello.", lang: "en", steps: 2, seconds: None, seed: 0 };
-                engine = load_engine(data, None).ok();
-                if let Some(e) = &mut engine {
+                if let Ok(e) = m.engine() {
                     let _ = e.speak(&Voice { audio: hum, text: "Hm.".into() }, &s, |_| true);
                 }
             }
@@ -83,10 +131,7 @@ pub fn work(data: &Path, takes: &Takes, jobs: &mpsc::Receiver<Job>, tell: impl F
                     if !go() {
                         return Ok(None);
                     }
-                    let e = match &mut engine {
-                        Some(e) => e,
-                        none => none.insert(load_engine(data, None)?),
-                    };
+                    let e = m.engine()?;
                     let voice = load_voice(&o.sound, &o.words)?;
                     // The time is as good as any number: the same text comes out new each time.
                     let s = Speech { text: &o.take.text, lang: &o.take.lang, steps: o.steps, seconds: None, seed: ct_core::library::now() };
@@ -95,7 +140,7 @@ pub fn work(data: &Path, takes: &Takes, jobs: &mpsc::Receiver<Job>, tell: impl F
                     takes.add(take, |p| write_wav(p, &x, RATE)).map(Some).map_err(|e| format!("could not save the speech: {e}"))
                 })();
                 if done.is_err() {
-                    engine = None; // the next try starts clean
+                    m.rest();
                 }
                 if !tell(Report::Done(done)) {
                     return;
