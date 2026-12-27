@@ -8,6 +8,7 @@ use crate::bench::Bench;
 use crate::dub::{DubEvent, DubView};
 use crate::editor::{Editor, EditorEvent, Pane};
 use crate::enhance::{self, Step, Want};
+use crate::frame;
 use crate::job::{self, Found, Heard};
 use crate::models::{self, Model};
 use crate::new_voice::{NewVoice, NewVoiceEvent};
@@ -886,7 +887,7 @@ impl Shell {
 
     // Drawing.
 
-    fn sidebar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn sidebar(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let items = AREAS.map(|(area, name, path)| {
             let on = self.area == area;
             div()
@@ -974,14 +975,13 @@ impl Shell {
             .flex()
             .flex_col()
             .child(
-                div()
+                frame::drags(div(), window)
                     .h(px(TOOLBAR_HEIGHT))
                     .flex_none()
                     .px(px(16.0))
                     .flex()
                     .items_center()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .window_control_area(WindowControlArea::Drag)
                     .child("Cyber Transcript"),
             )
             .child(div().px(px(8.0)).flex().flex_col().gap(px(2.0)).children(items))
@@ -1004,7 +1004,8 @@ impl Shell {
                 cx.notify();
             }))
         });
-        let modes = (self.area == Area::Voices).then(|| choices("modes", p, modes.into()));
+        // Both switches stand where the window is dragged by. Without `occlude`, Windows keeps their clicks.
+        let modes = (self.area == Area::Voices).then(|| choices("modes", p, modes.into()).occlude());
         let panes = editor.as_ref().map(|e| {
             let now = e.read(cx).pane;
             let all = [("Transcript", Pane::Text), ("Corrections", Pane::Corrections), ("Notes", Pane::Notes)].map(|(label, pane)| {
@@ -1017,7 +1018,7 @@ impl Shell {
                     cx.refresh_windows();
                 })
             });
-            choices("panes", p, all.into())
+            choices("panes", p, all.into()).occlude()
         });
         let names = self.settings.names.clone();
         let actions = dub.filter(|d| d.read(cx).dir().is_some()).map(|d| d.update(cx, |d, cx| d.actions(names, p, cx)));
@@ -1044,14 +1045,13 @@ impl Shell {
             .items_center()
             .gap(px(8.0))
             .child(
-                div()
+                frame::drags(div(), window)
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .window_control_area(WindowControlArea::Drag)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .children(modes)
                     .children(panes)
@@ -1079,18 +1079,20 @@ impl Shell {
             .when(matches!(self.area, Area::Editor | Area::Library), |s| {
                 s.child(button("import", "Import…", p, false).on_click(cx.listener(|this, _, w, cx| this.choose(false, w, cx))))
             })
-            .child(
-                div()
-                    .h_full()
-                    .flex()
-                    .items_start()
-                    .child(control("min", "icons/window-minimize.svg", WindowControlArea::Min).on_click(|_, w, _| w.minimize_window()))
-                    .child(control("max", max, WindowControlArea::Max).on_click(|_, w, _| w.zoom_window()))
-                    .child(control("close", "icons/window-close.svg", WindowControlArea::Close).on_click(cx.listener(|this, _, w, cx| {
-                        this.close(cx);
-                        w.remove_window();
-                    }))),
-            )
+            .when(frame::is_ours(window), |s| {
+                s.child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .items_start()
+                        .child(control("min", "icons/window-minimize.svg", WindowControlArea::Min).on_click(|_, w, _| w.minimize_window()))
+                        .child(control("max", max, WindowControlArea::Max).on_click(|_, w, _| w.zoom_window()))
+                        .child(control("close", "icons/window-close.svg", WindowControlArea::Close).on_click(cx.listener(|this, _, w, cx| {
+                            this.close(cx);
+                            w.remove_window();
+                        }))),
+                )
+            })
     }
 
     fn message(&self, p: Palette, text: impl Into<SharedString>, hint: &'static str, ask: bool, cx: &mut Context<Self>) -> Div {
@@ -1430,7 +1432,7 @@ impl Render for Shell {
                     this.bring_in(good, dub, window, cx);
                 }
             }))
-            .child(self.sidebar(p, cx))
+            .child(self.sidebar(p, window, cx))
             .child(
                 div()
                     .relative()

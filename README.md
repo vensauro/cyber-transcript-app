@@ -8,6 +8,17 @@ of a meeting. Written in Rust with GPUI, for Windows first and Linux too.
 - [PLAN.md](PLAN.md): what is planned, what is done, and what was measured.
 - [app/](app): the source, and in `app/vendor` the parts made by others.
 
+## Download
+
+The [Releases page](https://github.com/vensauro/cyber-transcript-app/releases) has the program for Windows and Linux, built by
+GitHub. To publish a version, set `version` in `app/Cargo.toml`, build once so that `Cargo.lock` follows, commit, and push a tag
+with the same number:
+
+```
+git tag v0.2.0
+git push origin v0.2.0
+```
+
 ## Build
 
 On Windows you need Rust, Visual Studio's C++ tools, CMake and the

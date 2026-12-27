@@ -337,6 +337,15 @@ right after using the AI. No connection left the computer while the notes were w
 **What Remove cannot take away:** traces that the system itself keeps, such as the graphics driver's cache and Windows'
 list of recent programs.
 
+### The top bar, on Windows and Linux
+
+- The app draws its own top bar on both. The switches in it (Transcript, Corrections and Notes; Text to Speech and Dub) could
+  not be clicked with a mouse: Windows took the click as the start of moving the window. The earlier tests clicked from inside
+  the app, so they missed it. Fixed, and checked by asking Windows what each point of the bar is.
+- **Linux, tried for the first time**, on Wayland in WSL: the window opens, the switches answer, the bar moves the window and
+  opens its menu, a double click maximizes, the edges resize, and restore, minimize and close work. A desktop that insists on
+  its own frame gets it, and the app then hides its buttons. That case, GNOME, KDE and X11 were not tried.
+
 ## Cloning model comparison
 
 | Model | Portuguese voice similarity | Portuguese word errors | Weights licence | Verdict |
