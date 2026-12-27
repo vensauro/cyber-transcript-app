@@ -17,6 +17,8 @@ license.workspace = true
 [features]
 default = ["vulkan"]
 vulkan = ["ct-voice/vulkan"]
+# Lets agents and scripts drive the app, for tests. Never in a release.
+pilot = ["gpui-pilot/server"]
 
 [dependencies]
 ct-audio = { path = "crates/audio" }
@@ -26,6 +28,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ct-voice = { path = "crates/voice" }
 gpui-kit = "1.1"
+gpui-pilot = { path = "../../gpui-pilot/gpui-pilot" }
 async-channel = "2"
 ureq = "3"
 sha2 = "0.10"

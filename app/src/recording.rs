@@ -11,6 +11,7 @@ use ct_speech::live::{Live, Said};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use gpui_pilot::Tag;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::PathBuf;
@@ -436,6 +437,7 @@ impl RecordView {
                 .rounded(px(4.0))
                 .when(on, |s| s.bg(p.accent).text_color(p.on_accent))
                 .child(label)
+                .tag("source", label, label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.from = from;
                     cx.emit(RecordEvent::From(from));

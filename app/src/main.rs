@@ -63,6 +63,8 @@ fn main() {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
+            // Driven by an agent, it leaves the keyboard to whoever works in another window.
+            focus: !gpui_pilot::active(),
             ..Default::default()
         };
         cx.on_window_closed(|cx, _| {
