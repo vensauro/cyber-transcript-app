@@ -61,6 +61,10 @@ impl Shell {
                 app.use_models(path(args).ok(), cx);
                 Ok(json!({}))
             })
+            .command("ffmpeg", "Use an ffmpeg program, without the system's dialog; no path for the one that is found: {path}", |app, args, _, cx| {
+                app.use_ffmpeg(path(args).ok(), cx);
+                Ok(json!({}))
+            })
             .command("export", "Write the selection or everything, as its ending says (mp3, wav, txt, srt, vtt): {path}", |app, args, _, cx| {
                 let (path, e) = (path(args)?, app.editor.as_ref().ok_or("no recording is open")?.0.clone());
                 e.update(cx, |e, cx| e.write(path, false, cx));

@@ -3,16 +3,24 @@
 
 use super::*;
 use crate::engine::{self, Engine, Package};
+use crate::ffmpeg;
 use crate::remove::{self, Item};
 use crate::{menu, models as store};
+use ct_audio::ffmpeg::{self as programs, Ffmpeg};
 use gpui_kit::component::checkbox::Checkbox;
 
-/// Work on the engine that goes on.
+/// Work that goes on for one of the programs beside the app.
 pub struct Fitting {
+    pub of: &'static str,
     pub what: &'static str,
     pub part: Option<f32>,
-    stop: Arc<AtomicBool>,
+    pub stop: Arc<AtomicBool>,
+    /// Shared for as long as the work goes on.
+    pub works: Arc<()>,
 }
+
+const ENGINE: &str = "AI engine";
+const FFMPEG: &str = "ffmpeg";
 
 /// The removal, from its first question on.
 #[derive(Default)]
@@ -25,12 +33,17 @@ pub struct Leaving {
 
 #[derive(Default)]
 pub struct System {
-    pub fitting: Option<Fitting>,
+    pub fitting: Vec<Fitting>,
     newer: Option<Package>,
-    /// The removal of the engine waits for a second click.
-    sure: bool,
+    /// The program whose removal waits for a second click.
+    sure: Option<&'static str>,
     pub leaving: Option<Leaving>,
+    /// The ffmpeg of this computer. Nothing while it was not looked for yet.
+    ffmpeg: Option<Option<Ffmpeg>>,
 }
+
+/// What installs ffmpeg on this computer.
+const GET_FFMPEG: &str = if cfg!(windows) { "winget install Gyan.FFmpeg" } else { "sudo apt install ffmpeg" };
 
 /// Bytes as people read them.
 fn amount(bytes: u64) -> String {
@@ -54,23 +67,26 @@ impl Shell {
 
     // The engine.
 
-    /// Does work for the engine beside the window, and tells how far it is.
+    /// Does work for the engine or ffmpeg beside the window, and tells how far it is.
     fn fit<T: Send + 'static>(
         &mut self,
+        of: &'static str,
         what: &'static str,
         cx: &mut Context<Self>,
         work: impl FnOnce(&Path, &mut dyn FnMut(f32) -> bool) -> Result<T, String> + Send + 'static,
         then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
-        if self.system.fitting.is_some() {
+        if self.system.fitting.iter().any(|f| f.of == of) {
             return;
         }
-        self.system.sure = false;
+        self.system.sure = None;
         let stop = Arc::<AtomicBool>::default();
-        self.system.fitting = Some(Fitting { what, part: None, stop: stop.clone() });
+        let works = Arc::<()>::default();
+        self.system.fitting.push(Fitting { of, what, part: None, stop: stop.clone(), works: works.clone() });
         let (data, halt) = (self.data.clone(), stop.clone());
         let (tell, told) = async_channel::unbounded();
         let work = cx.background_executor().spawn(async move {
+            let _works = works;
             let mut last = Instant::now();
             work(&data, &mut |part| {
                 if last.elapsed() > Duration::from_millis(100) {
@@ -83,7 +99,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             while let Ok(part) = told.recv().await {
                 this.update(cx, |this, cx| {
-                    if let Some(f) = &mut this.system.fitting {
+                    if let Some(f) = this.system.fitting.iter_mut().find(|f| f.of == of) {
                         f.part = Some(part);
                     }
                     cx.notify();
@@ -92,11 +108,11 @@ impl Shell {
             }
             let done = work.await;
             this.update(cx, |this, cx| {
-                this.system.fitting = None;
+                this.system.fitting.retain(|f| f.of != of);
                 match done {
                     Ok(x) => then(this, x, cx),
                     Err(_) if stop.load(Relaxed) => {}
-                    Err(e) => this.say(format!("The AI engine: {e}"), cx),
+                    Err(e) => this.say(format!("{of}: {e}"), cx),
                 }
                 cx.notify();
             })
@@ -108,7 +124,7 @@ impl Shell {
 
     fn get_engine(&mut self, cx: &mut Context<Self>) {
         let work = |data: &Path, on: &mut dyn FnMut(f32) -> bool| engine::get(data, &engine::tested(), on).and_then(|v| Engine::switch(data, v));
-        self.fit("Downloading", cx, work, |this, (), cx| {
+        self.fit(ENGINE, "Downloading", cx, work, |this, (), cx| {
             let more = if Model::Writer.files(&this.data).is_none() { " It still needs the language model above." } else { "" };
             this.say(format!("The AI engine is ready.{more}"), cx);
         });
@@ -117,6 +133,7 @@ impl Shell {
     fn look_for_engine(&mut self, cx: &mut Context<Self>) {
         let Some(e) = Engine::load(&self.data) else { return };
         self.fit(
+            ENGINE,
             "Checking",
             cx,
             move |_, _| engine::newer(&e.used.tag),
@@ -173,7 +190,7 @@ impl Shell {
                 }
             }
         };
-        self.fit("Updating", cx, work, move |this, (), cx| {
+        self.fit(ENGINE, "Updating", cx, work, move |this, (), cx| {
             this.system.newer = None;
             this.say(format!("The AI engine is now version {name}. You can go back to the one before."), cx);
         });
@@ -194,7 +211,7 @@ impl Shell {
             let _ = told.recv_timeout(Duration::from_secs(20));
             f(data)
         };
-        self.fit(what, cx, work, |this, (), cx| match Engine::load(&this.data) {
+        self.fit(ENGINE, what, cx, work, |this, (), cx| match Engine::load(&this.data) {
             Some(e) => this.say(format!("The AI engine is now version {}.", e.used.name), cx),
             None => this.say("The AI engine is gone from this computer.", cx),
         });
@@ -208,14 +225,11 @@ impl Shell {
             None => "llama.cpp by ggml.ai. Runs the language model, as a program of its own.".into(),
         };
         let side = div().flex_none().flex().items_center().gap(px(8.0));
-        let side = if let Some(f) = &self.system.fitting {
-            let stop = f.stop.clone();
-            let text = f.part.map_or(format!("{}…", f.what), |x| if x < 1.0 { format!("{:.0}%", x * 100.0) } else { "Testing…".into() });
-            side.child(div().text_color(p.secondary).child(text))
-                .when(f.part.is_some(), |s| s.child(button("stop-engine", "Cancel", p, false).on_click(move |_, _, _| stop.store(true, Relaxed))))
+        let side = if let Some(f) = self.system.fitting.iter().find(|f| f.of == ENGINE) {
+            fitting(f, "stop-engine", side, p)
         } else if let Some(e) = now.filter(|_| whole) {
             let newer = self.system.newer.clone();
-            let sure = self.system.sure;
+            let sure = self.system.sure == Some(ENGINE);
             side.when_some(e.before.filter(|v| v.server(&self.data).is_some()), |s, v| {
                 s.child(
                     button("engine-back", format!("{} {}", if engine::number(&v.tag) > engine::number(&e.used.tag) { "Use" } else { "Go Back to" }, v.name), p, false)
@@ -232,8 +246,8 @@ impl Shell {
             .child(
                 button("remove-engine", if sure { "Remove from this computer" } else { "Remove" }, p, false).when(sure, |s| s.bg(p.error).text_color(p.on_accent)).on_click(
                     cx.listener(|this, _, _, cx| {
-                        if std::mem::replace(&mut this.system.sure, true) {
-                            this.system.sure = false;
+                        if this.system.sure.replace(ENGINE) == Some(ENGINE) {
+                            this.system.sure = None;
                             this.change_engine("Removing", |data| engine::remove(data).map_err(|e| format!("could not remove it: {e}")), cx);
                         }
                         cx.notify();
@@ -272,6 +286,138 @@ impl Shell {
         }
     }
 
+    // ffmpeg.
+
+    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.area = Area::Settings;
+        self.look_for_ffmpeg(cx);
+    }
+
+    pub fn look_for_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        let chosen = self.settings.ffmpeg.clone();
+        let data = self.data.clone();
+        let work = cx.background_executor().spawn(async move { programs::find(&ffmpeg::first(&data), None) });
+        cx.spawn(async move |this, cx| {
+            let found = work.await;
+            this.update(cx, |this, cx| {
+                // Another one may have been chosen meanwhile.
+                if this.settings.ffmpeg == chosen {
+                    this.system.ffmpeg = Some(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn choose_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use this program".into()) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await
+                && let Some(path) = paths.pop()
+            {
+                this.update(cx, |this, cx| this.use_ffmpeg(Some(path), cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Takes the program the user points at when it is ffmpeg, or goes back to looking for one.
+    pub fn use_ffmpeg(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(path) = path else {
+            self.settings.ffmpeg = None;
+            self.keep_settings(cx);
+            return self.look_for_ffmpeg(cx);
+        };
+        let work = cx.background_executor().spawn(async move { programs::look(&path) });
+        cx.spawn(async move |this, cx| {
+            let found = work.await;
+            this.update(cx, |this, cx| match found {
+                Some(f) => {
+                    this.settings.ffmpeg = Some(f.path.clone());
+                    this.system.ffmpeg = Some(Some(f));
+                    this.keep_settings(cx);
+                }
+                None => this.say("That program is not ffmpeg, or it does not start. Nothing was changed.", cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn get_ffmpeg(&mut self, p: Package, cx: &mut Context<Self>) {
+        let work = move |data: &Path, on: &mut dyn FnMut(f32) -> bool| ffmpeg::get(data, &p, |f| programs::look(f).is_some(), on);
+        self.fit(FFMPEG, "Downloading", cx, work, |this, (), cx| {
+            this.system.ffmpeg = None;
+            this.look_for_ffmpeg(cx);
+            this.say("ffmpeg is ready. Import the files again that did not open.", cx);
+        });
+    }
+
+    fn remove_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        if !self.importing.is_empty() {
+            return self.say("A file is being imported. Try again after that.", cx);
+        }
+        self.fit(FFMPEG, "Removing", cx, |data, _| ffmpeg::remove(data), |this, (), cx| {
+            this.system.ffmpeg = None;
+            this.look_for_ffmpeg(cx);
+            this.say("The ffmpeg that was downloaded here is gone.", cx);
+        });
+    }
+
+    fn ffmpeg_row(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        const FOR: &str = "Opens videos and sounds that the app cannot open by itself, such as AVI, WMV and FLV. A free program of its own, not part of the app.";
+        let (chosen, get) = (self.settings.ffmpeg.as_ref(), ffmpeg::package());
+        let state = match &self.system.ffmpeg {
+            None => "Looking for it…".into(),
+            Some(Some(f)) => {
+                let lost = chosen.is_some_and(|c| *c != f.path);
+                format!("{}Version {}, {}", if lost { "The one you chose does not work, so another is used. " } else { "" }, f.version, f.path.display())
+            }
+            Some(None) if let Some(p) = &get => format!("Not found on this computer. Download gets version {} by gyan.dev from GitHub, for this app only. Or install it with {GET_FFMPEG} and look again.", p.name),
+            Some(None) => format!("Not found on this computer. Install it as your system does, for example {GET_FFMPEG}, and look again."),
+        };
+        let side = div().flex_none().flex().items_center().gap(px(8.0));
+        if let Some(f) = self.system.fitting.iter().find(|f| f.of == FFMPEG) {
+            return row(p, "ffmpeg", format!("{FOR} {state}"), false).child(fitting(f, "stop-ffmpeg", side, p));
+        }
+        let missing = self.system.ffmpeg == Some(None);
+        let own = matches!(&self.system.ffmpeg, Some(Some(f)) if ffmpeg::own(&self.data).as_ref() == Some(&f.path));
+        let sure = self.system.sure == Some(FFMPEG);
+        let side = side
+            .when(missing, |s| {
+                match get {
+                    Some(x) => {
+                        let label = format!("Download, {}", amount(x.bytes));
+                        s.child(button("get-ffmpeg", label, p, true).on_click(cx.listener(move |this, _, _, cx| this.get_ffmpeg(x.clone(), cx))))
+                    }
+                    None => s.child(button("ffmpeg-copy", "Copy Command", p, true).on_click(cx.listener(|this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(GET_FFMPEG.into()));
+                        this.say("The command is on the clipboard.", cx);
+                    }))),
+                }
+                .child(button("ffmpeg-look", "Look Again", p, false).on_click(cx.listener(|this, _, _, cx| {
+                    this.system.ffmpeg = None;
+                    this.look_for_ffmpeg(cx);
+                    cx.notify();
+                })))
+            })
+            .when(own, |s| {
+                let label = if sure { "Remove from this computer" } else { "Remove" };
+                s.child(button("remove-ffmpeg", label, p, false).when(sure, |s| s.bg(p.error).text_color(p.on_accent)).on_click(cx.listener(|this, _, _, cx| {
+                    if this.system.sure.replace(FFMPEG) == Some(FFMPEG) {
+                        this.system.sure = None;
+                        this.remove_ffmpeg(cx);
+                    }
+                    cx.notify();
+                })))
+            })
+            .when(chosen.is_some(), |s| s.child(button("ffmpeg-auto", "Automatic", p, false).on_click(cx.listener(|this, _, _, cx| this.use_ffmpeg(None, cx)))))
+            .child(button("ffmpeg-choose", "Choose…", p, false).on_click(cx.listener(|this, _, _, cx| this.choose_ffmpeg(cx))));
+        row(p, "ffmpeg", format!("{FOR} {state}"), false).child(side)
+    }
+
     pub fn system_rows(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let chosen = self.settings.models.is_some();
         let folder = store::folder(&self.data);
@@ -295,6 +441,7 @@ impl Shell {
                         .child(button("models-folder", "Choose…", p, false).on_click(cx.listener(|this, _, _, cx| this.choose_models(cx)))),
                 ),
             )
+            .child(self.ffmpeg_row(p, cx))
             .child(
                 row(p, "This app", app, false).child(
                     div()
@@ -340,7 +487,7 @@ impl Shell {
     fn leave(&mut self, cx: &mut Context<Self>) {
         let busy = self.models_busy(cx)
             || self.record.read(cx).seconds().is_some()
-            || self.system.fitting.is_some()
+            || !self.system.fitting.is_empty()
             || !(self.fetches.is_empty() && self.listens.is_empty() && self.importing.is_empty());
         let Some(l) = &mut self.system.leaving else { return };
         let Some(items) = l.items.as_ref().filter(|_| !l.going) else { return };
@@ -502,12 +649,21 @@ impl Shell {
         json!({
             "engine": Engine::load(&self.data).map(|e| e.used.tag),
             "before": Engine::load(&self.data).and_then(|e| e.before).map(|v| v.tag),
-            "fitting": self.system.fitting.as_ref().map(|f| (f.what, f.part)),
+            "fitting": self.system.fitting.iter().map(|f| (f.of, f.what, f.part)).collect::<Vec<_>>(),
             "newer": self.system.newer.as_ref().map(|n| n.tag.clone()),
             "leaving": l.and_then(|l| l.items.as_ref()).map(|i| i.iter().map(|(i, on)| (i.what, i.bytes, *on)).collect::<Vec<_>>()),
+            "ffmpeg": self.system.ffmpeg.as_ref().map(|f| f.as_ref().map(|f| (f.path.display().to_string(), &f.version))),
             "trouble": l.and_then(|l| l.trouble.as_ref()).map(|t| t.as_str()),
         })
     }
+}
+
+/// How far work for a program is, with a way to stop it.
+fn fitting(f: &Fitting, id: &'static str, side: Div, p: Palette) -> Div {
+    let stop = f.stop.clone();
+    let text = f.part.map_or(format!("{}…", f.what), |x| if x < 1.0 { format!("{:.0}%", x * 100.0) } else { "Testing…".into() });
+    side.child(div().text_color(p.secondary).child(text))
+        .when(f.part.is_some(), |s| s.child(button(id, "Cancel", p, false).on_click(move |_, _, _| stop.store(true, Relaxed))))
 }
 
 /// Whether an engine was downloaded but not all of it is there any more.

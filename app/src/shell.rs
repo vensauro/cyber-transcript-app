@@ -129,8 +129,8 @@ pub struct Shell {
     /// The model whose removal waits for a second click.
     sure_model: Option<Model>,
     system: system::System,
-    /// Files being brought in, with the seconds done.
-    importing: Vec<(u64, SharedString, f64)>,
+    /// Files being brought in, with the seconds done and what stops them.
+    importing: Vec<(u64, SharedString, f64, Arc<AtomicBool>)>,
     imports: u64,
     listens: Vec<Listen>,
     helps: Vec<Help>,
@@ -312,6 +312,8 @@ impl Shell {
         shell.pilot(window, cx);
         shell.list(cx);
         shell.recover(cx);
+        let data = shell.data.clone();
+        std::thread::spawn(move || crate::ffmpeg::sweep(&data));
         if let Some(file) = start.file {
             shell.bring_in(vec![file], false, window, cx);
         }
@@ -346,6 +348,14 @@ impl Shell {
     /// What must not be lost when the window closes.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.helps.iter().for_each(|h| h.stop.store(true, Relaxed));
+        // An import or a download takes away what it wrote so far. That takes a moment.
+        self.importing.iter().for_each(|i| i.3.store(true, Relaxed));
+        self.system.fitting.iter().for_each(|f| f.stop.store(true, Relaxed));
+        let until = Instant::now() + Duration::from_secs(2);
+        let works = || self.importing.iter().any(|i| Arc::strong_count(&i.3) > 1) || self.system.fitting.iter().any(|f| Arc::strong_count(&f.works) > 1);
+        while works() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         self.record.update(cx, |r, _| r.close());
         self.dub.update(cx, |d, _| d.close());
         self.voices.update(cx, |v, _| v.close());
@@ -413,14 +423,15 @@ impl Shell {
             let name: SharedString = path.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
             self.imports += 1;
             let id = self.imports;
-            self.importing.push((id, name.clone(), 0.0));
+            let stop = Arc::<AtomicBool>::default();
+            self.importing.push((id, name.clone(), 0.0, stop.clone()));
             if i == 0 && !dub {
                 self.area = Area::Editor;
                 self.opening += 1;
                 self.opening_name = Some(name.clone());
             }
             let ticket = self.opening;
-            let library = self.library.clone();
+            let (library, data) = (self.library.clone(), self.data.clone());
             let (tell, told) = async_channel::unbounded();
             let work = cx.background_executor().spawn(async move {
                 let path = std::path::absolute(&path)?;
@@ -428,17 +439,17 @@ impl Shell {
                     return Err(std::io::Error::other("the file was not found"));
                 }
                 if let Some(dir) = library.made_from(&path) {
-                    return Ok((dir, false));
+                    return Ok((dir, None));
                 }
                 let last = std::cell::Cell::new(Instant::now());
-                let dir = job::bring_in(&library, &path, |s| {
+                let dir = job::bring_in(&library, &path, &crate::ffmpeg::first(&data), |s| {
                     if last.get().elapsed() > Duration::from_millis(150) {
                         last.set(Instant::now());
                         let _ = tell.try_send(s);
                     }
-                    true
+                    !stop.load(Relaxed)
                 })?;
-                Ok((dir, true))
+                Ok((dir, Some(ct_audio::video::sounds(&path).unwrap_or(1))))
             });
             cx.spawn_in(window, async move |this, cx| {
                 while let Ok(s) = told.recv().await {
@@ -456,7 +467,10 @@ impl Shell {
                     let mine = i == 0 && this.opening == ticket;
                     match done {
                         Ok((dir, new)) => {
-                            if new {
+                            if let Some(sounds) = new {
+                                if sounds > 1 {
+                                    this.say(format!("{name} has {sounds} sound tracks. The main one was taken."), cx);
+                                }
                                 this.list(cx);
                                 if this.bench.is_none() {
                                     this.transcribe(dir.clone(), name.clone(), cx);
@@ -472,7 +486,12 @@ impl Shell {
                             if mine && !dub {
                                 this.opening_name = None;
                             }
-                            this.say(format!("{name}: {e}"), cx);
+                            if ct_audio::ffmpeg::is_missing(&e) {
+                                this.show_settings(cx);
+                            }
+                            if e.kind() != std::io::ErrorKind::Interrupted {
+                                this.say(format!("{name}: {e}"), cx);
+                            }
                         }
                     }
                     cx.notify();
@@ -907,6 +926,7 @@ impl Shell {
                     this.area = area;
                     this.sure_model = None;
                     match area {
+                        Area::Settings => this.look_for_ffmpeg(cx),
                         Area::Record => this.record.update(cx, |r, cx| r.look(cx)),
                         Area::Voices => this.voices.update(cx, |v, cx| v.look(cx)),
                         _ => {}
@@ -938,7 +958,24 @@ impl Shell {
                     cx.notify();
                 }))
         });
-        let imports = self.importing.iter().map(|(_, name, s)| (name.clone(), format!("Importing {}", clock(*s, 1.0)), None));
+        let imports: Vec<_> = self.importing.iter().take(5).map(|(id, name, s, stop)| {
+            let id = *id;
+            let state = if stop.load(Relaxed) { "Stopping…".into() } else { format!("Importing {}", clock(*s, 1.0)) };
+            div()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(p.group)
+                .text_size(px(11.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().flex_1().min_w_0().child(div().truncate().child(name.clone())).child(div().text_color(p.secondary).child(state)))
+                .child(button(format!("stop-import-{id}"), "Cancel", p, false).h(px(20.0)).px(px(8.0)).on_click(cx.listener(move |this, _, _, cx| {
+                    this.importing.iter().filter(|i| i.0 == id).for_each(|i| i.3.store(true, Relaxed));
+                    cx.notify();
+                })))
+        }).collect();
         let listens = self.listens.iter().map(|l| {
             let state = l.part.map_or("Waiting".into(), |p| format!("Transcribing {:.0}%", p * 100.0));
             (l.name.clone(), state, l.part)
@@ -952,8 +989,8 @@ impl Shell {
         let dubs = dub.busy().map(|(what, part)| (dub.name(), part.map_or("Waiting".into(), |p| format!("{what} {:.0}%", p * 100.0)), part));
         let helps = self.helps.iter().map(|h| (h.name.clone(), h.part.map_or("Waiting".into(), |p| format!("{} {:.0}%", h.want.doing(), p * 100.0)), h.part));
         let gets = self.fetches.iter().map(|f| (system::name_of(f.model).into(), format!("Downloading {:.0}%", f.part * 100.0), Some(f.part)));
-        let fits = self.system.fitting.iter().map(|f| ("AI engine".into(), f.part.map_or(f.what.into(), |p| format!("{} {:.0}%", f.what, p * 100.0)), f.part));
-        let work = imports.chain(listens).chain(speaks).chain(dubs).chain(helps).chain(gets).chain(fits).take(5).map(|(name, state, part)| {
+        let fits = self.system.fitting.iter().map(|f| (f.of.into(), f.part.map_or(f.what.into(), |p| format!("{} {:.0}%", f.what, p * 100.0)), f.part));
+        let work = listens.chain(speaks).chain(dubs).chain(helps).chain(gets).chain(fits).take(5).map(|(name, state, part)| {
             div()
                 .px(px(8.0))
                 .py(px(6.0))
@@ -986,7 +1023,7 @@ impl Shell {
             )
             .child(div().px(px(8.0)).flex().flex_col().gap(px(2.0)).children(items))
             .child(div().flex_1())
-            .child(div().p(px(8.0)).flex().flex_col().gap(px(4.0)).children(work).children(recording))
+            .child(div().p(px(8.0)).flex().flex_col().gap(px(4.0)).children(imports).children(work).children(recording))
     }
 
     fn toolbar(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1114,7 +1151,7 @@ impl Shell {
 
     fn library(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         const ROW: f32 = 58.0;
-        const HINT: &str = "Audio and video: MP3, M4A, WAV, Opus, FLAC, MP4, MKV and more. The originals are never changed.";
+        const HINT: &str = "Audio and video: MP3, M4A, WAV, Opus, FLAC, MP4, MKV and more. With ffmpeg also AVI, WMV and others. The originals are never changed.";
         if self.entries.is_empty() {
             return self.message(p, "Drop recordings here", HINT, true, cx);
         }

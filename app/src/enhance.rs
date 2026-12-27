@@ -268,7 +268,7 @@ pub fn command(args: Vec<String>) -> Result<(), String> {
     let temp = std::env::temp_dir().join(format!("cyber-transcript-enhance-{}", std::process::id()));
     let done = (|| {
         let own = file.join("project.json").is_file();
-        let dir = if own { file.clone() } else { job::bring_in(&Library { dir: temp.join("library"), old: temp.join("old") }, &file, |_| true).map_err(e)? };
+        let dir = if own { file.clone() } else { job::bring_in(&Library { dir: temp.join("library"), old: temp.join("old") }, &file, &crate::ffmpeg::first(&data), |_| true).map_err(e)? };
         let (mut p, sound) = job::open(&dir).map_err(e)?;
         if !p.transcribed {
             let who = crate::models::speakers(&data).filter(|_| speakers);

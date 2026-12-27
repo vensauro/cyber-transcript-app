@@ -78,10 +78,10 @@ pub fn delete(p: &Path) -> io::Result<()> {
 }
 
 /// Whether a name in the temporary folder is one of this app's: cyber-transcript-dub-123,
-/// cyber-transcript-enhance-123 or cyber-transcript-123.wav.
+/// cyber-transcript-enhance-123, cyber-transcript-123.wav or cyber-transcript-123.part.
 fn is_temp(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("cyber-transcript-") else { return false };
-    let rest = rest.strip_prefix("dub-").or(rest.strip_prefix("enhance-")).or(rest.strip_suffix(".wav")).unwrap_or(rest);
+    let rest = rest.strip_prefix("dub-").or(rest.strip_prefix("enhance-")).or(rest.strip_suffix(".wav")).or(rest.strip_suffix(".part")).unwrap_or(rest);
     !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -116,6 +116,7 @@ pub fn items(data: &Path, temp: &Path) -> Vec<Item> {
     let mut all = vec![
         ("Settings", vec![data.join("settings.json"), data.join("settings.part")], false),
         ("The AI engine", vec![crate::engine::folder(data)], false),
+        ("The ffmpeg that was downloaded here", crate::ffmpeg::files(data), false),
         ("Models that were downloaded here", Model::ALL.iter().flat_map(|m| m.places(data)).collect(), false),
         ("Temporary files", temps(temp), false),
         ("The entry in the Start menu", crate::menu::files(), false),
@@ -125,7 +126,7 @@ pub fn items(data: &Path, temp: &Path) -> Vec<Item> {
         ("Recordings of the older app", at("archives"), true),
     ];
     if !cfg!(windows) {
-        all[4].0 = "The entry in the app menu";
+        all[5].0 = "The entry in the app menu";
     }
     let some = all.into_iter().filter_map(|(what, mut paths, own)| {
         paths.retain(|p| exists(p));
@@ -153,6 +154,7 @@ pub fn remove(items: &[Item], data: &Path) -> Result<(), String> {
     let empty = |p: &Path| !is_link(p) && std::fs::remove_dir(p).is_ok();
     empty(&data.join("models").join("speakers"));
     empty(&data.join("models"));
+    empty(&crate::ffmpeg::folder(data));
     // The app made the folders above its own too, but only in the usual place.
     if empty(data) && crate::settings::data_dir().as_deref() == Some(data) && cfg!(windows) {
         _ = data.ancestors().skip(1).take(2).all(empty);
@@ -207,13 +209,15 @@ mod tests {
             p
         };
         let theirs = write(other.join("precious.wav"));
-        let strange = [write(data.join("models/my-own.gguf")), write(temp.join("cyber-transcript-notes.txt")), write(data.join("notes.txt"))];
+        let strange = [write(data.join("models/my-own.gguf")), write(temp.join("cyber-transcript-notes.txt")), write(data.join("notes.txt")), write(data.join("ffmpeg/ffmpeg.exe"))];
         let own = [write(data.join("library/1/audio.wav")), write(data.join("archives/old.wav")), write(data.join("voices/ana.wav"))];
         let gone = [
             write(data.join("settings.json")),
             write(data.join("models/omnivoice-base-Q8_0.gguf")),
             write(data.join("models/speakers/step_int8.part")),
             write(data.join("engine/b1/llama-server.exe")),
+            write(data.join("ffmpeg/app-9.1/ffmpeg.exe")),
+            write(data.join("ffmpeg/app-9.1.part")),
             write(temp.join("cyber-transcript-dub-12/library/1/a.wav")),
             write(temp.join("cyber-transcript-9.wav")),
             write(temp.join(COPIES).join("talk.mp3")),
@@ -224,7 +228,7 @@ mod tests {
         // The entry in the menu of whoever runs the tests is not part of it.
         let all = || -> Vec<Item> { items(&data, &temp).into_iter().filter(|i| i.paths != crate::menu::files()).collect() };
         let (theirs_too, apps): (Vec<_>, Vec<_>) = all().into_iter().partition(|i| i.own);
-        assert_eq!(apps.iter().map(|i| i.bytes).collect::<Vec<_>>(), [5, 5, 10, 15]);
+        assert_eq!(apps.iter().map(|i| i.bytes).collect::<Vec<_>>(), [5, 5, 10, 10, 15]);
         assert_eq!(theirs_too.iter().map(|i| i.bytes).collect::<Vec<_>>(), [5, 5, 0, 5]);
 
         remove(&apps, &data).unwrap();
@@ -237,6 +241,7 @@ mod tests {
         // Once nothing else is in it, the folder goes too.
         std::fs::remove_file(&strange[0]).unwrap();
         std::fs::remove_file(&strange[2]).unwrap();
+        std::fs::remove_file(&strange[3]).unwrap();
         remove(&[], &data).unwrap();
         assert!(!data.exists());
         std::fs::remove_dir_all(root).unwrap();
@@ -255,7 +260,7 @@ mod tests {
             }
             p
         };
-        let old = [write("cyber-transcript-1.wav", true), write("Cyber Transcript/a.mp3", true)];
+        let old = [write("cyber-transcript-1.wav", true), write("cyber-transcript-3.part", true), write("Cyber Transcript/a.mp3", true)];
         let kept = [write("cyber-transcript-2.wav", false), write("Cyber Transcript/b.mp3", false), write("else.wav", true)];
         sweep(&temp);
         assert!(old.iter().all(|p| !p.exists()) && kept.iter().all(|p| p.exists()));

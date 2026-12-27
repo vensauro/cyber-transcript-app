@@ -310,6 +310,23 @@ pub fn subtitles(p: &Project, d: &Dub) -> String {
 /// The languages as a video names them.
 const LETTERS: [(&str, &str); 4] = [("pt", "por"), ("en", "eng"), ("es", "spa"), ("it", "ita")];
 
+/// Why the dub of `file` cannot be written to `out`. Asked before the long work.
+fn refuse(file: &Path, out: &Path) -> Option<String> {
+    use ct_audio::video::{Picture, picture};
+    let ends = |all: &[&str]| out.extension().is_some_and(|x| all.iter().any(|e| x.eq_ignore_ascii_case(e)));
+    if ends(&["mp3", "wav", "srt"]) || !file.is_file() {
+        return None;
+    }
+    if !ends(&["mp4", "m4v", "mov", "mkv"]) {
+        return Some("a dub is written as mp4, mov, mkv, mp3, wav or srt, by the ending of --out".into());
+    }
+    match picture(file) {
+        Picture::Copied => None,
+        Picture::None => Some("there is no picture in that file. End --out with .mp3 or .wav".into()),
+        Picture::Stuck(why) => Some(format!("{why} End --out with .mp3, .wav or .srt.")),
+    }
+}
+
 /// Writes a dub as its path ends: MP3 or WAV for the sound, SRT for the text, otherwise the video
 /// it was imported from with the new sound.
 pub fn export(dir: &Path, p: &Project, d: &Dub, out: &Path, go: impl Fn(f32) -> bool) -> io::Result<()> {
@@ -326,7 +343,7 @@ pub fn export(dir: &Path, p: &Project, d: &Dub, out: &Path, go: impl Fn(f32) -> 
             let mix = ct_audio::Mix { wav: wav.into(), timeline: timeline.into(), tracks: false };
             mix.export(0..mix.timeline.len(), out, rest)
         } else {
-            ct_audio::video::with_sound(&p.origin, &Wav::open(&mixed)?, LETTERS.iter().find(|l| l.0 == d.to).map_or("und", |l| l.1), out, rest)
+            ct_audio::video::with_sound(&p.origin, &Wav::open(&mixed)?, p.in_time, LETTERS.iter().find(|l| l.0 == d.to).map_or("und", |l| l.1), out, rest)
         }
     });
     let _ = std::fs::remove_file(mixed);
@@ -348,6 +365,9 @@ pub fn command(args: Vec<String>) -> Result<(), String> {
     }
     let get = |k: &str| o.get(k).cloned().unwrap_or_default();
     let (file, out) = (file.ok_or("which file?")?, PathBuf::from(o.get("out").ok_or("--out is missing")?));
+    if let Some(why) = refuse(&file, &out) {
+        return Err(why);
+    }
     let to = o.get("to").cloned().unwrap_or("pt".into());
     let data = o.get("data").map(PathBuf::from).or_else(crate::settings::data_dir).ok_or("no data folder")?;
     // Its own library, which goes away after.
@@ -361,7 +381,7 @@ pub fn command(args: Vec<String>) -> Result<(), String> {
     };
     let done = (|| {
         let e = |e: io::Error| e.to_string();
-        let dir = job::bring_in(&lib, &file, |_| true).map_err(e)?;
+        let dir = job::bring_in(&lib, &file, &crate::ffmpeg::first(&data), |_| true).map_err(e)?;
         let (mut p, _) = job::open(&dir).map_err(e)?;
         let wav = Wav::open(dir.join(&p.audio)).map_err(e)?;
         lap(&mut report, "import");
@@ -413,6 +433,18 @@ mod tests {
         assert_eq!(tidy(" \"Olá,\n tudo bem?\" "), "Olá, tudo bem?");
         assert_eq!(tidy("Tradução: “Oi.”"), "Oi.");
         assert_eq!(tidy("Ele disse \"não\" e saiu."), "Ele disse \"não\" e saiu.");
+    }
+
+    #[test]
+    fn what_cannot_be_written_is_said_first() {
+        let file = std::env::temp_dir().join(format!("ct-refuse-{}.avi", std::process::id()));
+        std::fs::write(&file, b"RIFF\0\0\0\0AVI LIST").unwrap();
+        let ask = |out: &str| refuse(&file, Path::new(out));
+        assert!(ask("a.mp4").unwrap().starts_with("Only MP4"));
+        assert!(ask("a.avi").unwrap().contains("--out"));
+        assert_eq!((ask("a.MP3"), ask("a.srt")), (None, None));
+        assert!(refuse(Path::new("Cargo.toml"), Path::new("a.mkv")).unwrap().contains("no picture"));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

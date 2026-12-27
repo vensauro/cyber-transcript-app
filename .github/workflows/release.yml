@@ -107,8 +107,8 @@ jobs:
           cat > notes.md <<'NOTES'
           **Windows:** download `cyber-transcript-windows-x86_64.exe` and open it. There is no installer. Windows may warn that it does not know the program, as it is not signed.
 
-          **Linux:** download `cyber-transcript-linux-x86_64`, run `chmod +x` on it and open it. Voices are made on the processor, which is slow. The window has not been tried on Linux yet.
+          **Linux:** download `cyber-transcript-linux-x86_64`, run `chmod +x` on it and open it. Voices are made on the processor, which is slow. The window was tried only on Wayland inside WSL, not on GNOME, KDE or X11.
 
-          The models and the AI engine are downloaded in the app, on its Models page.
+          The models and the AI engine are downloaded in the app, on its Models page. Videos such as AVI, WMV and TS need ffmpeg: Settings finds yours, or downloads one on Windows.
           NOTES
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Cyber Transcript $GITHUB_REF_NAME" --notes-file notes.md --generate-notes

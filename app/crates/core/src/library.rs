@@ -15,6 +15,9 @@ pub struct Project {
     pub audio: PathBuf,
     /// The file it was imported from.
     pub origin: PathBuf,
+    /// The audio begins exactly where the video it came from begins.
+    #[serde(default)]
+    pub in_time: bool,
     /// Seconds since 1970.
     pub created: u64,
     pub rate: u32,

@@ -1,6 +1,6 @@
 //! The slow work of a recording: import and transcription. Runs on a background thread.
 
-use ct_audio::{Echo, Mix, Peaks, Resampler, Wav, fit, import, resample, silences};
+use ct_audio::{Echo, Imported, Mix, Peaks, Resampler, Wav, fit, import, resample, silences};
 use ct_core::{Clip, Library, Project, Timeline, Word, library, words};
 use ct_speech::{Event, who::Who};
 use std::io;
@@ -8,25 +8,33 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Brings a file into the library and returns its folder. The file itself is only read.
-pub fn bring_in(lib: &Library, path: &Path, go: impl Fn(f64) -> bool) -> io::Result<PathBuf> {
+/// Brings a file into the library and returns its folder. The file itself is only read. `ffmpeg` are the
+/// programs to try first for files the app cannot read.
+pub fn bring_in(lib: &Library, path: &Path, ffmpeg: &[PathBuf], go: impl Fn(f64) -> bool) -> io::Result<PathBuf> {
     let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     start(lib, path, name, |to| {
-        let converted = import(path, to, go)?;
-        if converted { Ok("audio.wav".into()) } else { std::path::absolute(path) }
+        Ok(match import(path, to, ffmpeg, go)? {
+            Imported::AsItIs => (std::path::absolute(path)?, false),
+            how => ("audio.wav".into(), how == Imported::InTime),
+        })
     })
 }
 
 /// Makes a recording of its own out of speech made here, which can then be deleted.
 pub fn adopt(lib: &Library, sound: &Path, name: String) -> io::Result<PathBuf> {
-    start(lib, sound, name, |to| std::fs::copy(sound, to).map(|_| "audio.wav".into()))
+    start(lib, sound, name, |to| std::fs::copy(sound, to).map(|_| ("audio.wav".into(), false)))
 }
 
-/// Makes a project. `fetch` may write the sound to the path it is given, and tells where it is.
-fn start(lib: &Library, origin: &Path, name: String, fetch: impl FnOnce(&Path) -> io::Result<PathBuf>) -> io::Result<PathBuf> {
+/// Makes a project. `fetch` may write the sound to the path it is given, and tells where it is and whether it
+/// begins with the video.
+fn start(lib: &Library, origin: &Path, name: String, fetch: impl FnOnce(&Path) -> io::Result<(PathBuf, bool)>) -> io::Result<PathBuf> {
     let dir = lib.folder()?;
+    let lock = dir.join("lock");
     let made = (|| {
-        let audio = fetch(&dir.join("audio.wav"))?;
+        // Held until all is there, so what is left of an import that broke off can be told from one going on.
+        let held = std::fs::File::create(&lock)?;
+        held.try_lock()?;
+        let (audio, in_time) = fetch(&dir.join("audio.wav"))?;
         let wav = Wav::open(dir.join(&audio))?;
         if wav.frames() == 0 {
             return Err(io::Error::other("the file has no sound"));
@@ -37,6 +45,7 @@ fn start(lib: &Library, origin: &Path, name: String, fetch: impl FnOnce(&Path) -
             name,
             audio,
             origin: std::path::absolute(origin)?,
+            in_time,
             created: library::now(),
             rate: wav.rate(),
             frames,
@@ -45,6 +54,7 @@ fn start(lib: &Library, origin: &Path, name: String, fetch: impl FnOnce(&Path) -
         };
         Library::save(&dir, &p)
     })();
+    let _ = std::fs::remove_file(&lock);
     match made {
         Ok(()) => Ok(dir),
         Err(e) => {
@@ -159,11 +169,22 @@ pub fn speakers(p: &Project, wav: &Wav, mut words: Vec<Word>, model: &Path, mut 
     Ok(Some(Found { words, people, lang: p.lang.clone(), asked: true }))
 }
 
+/// Takes away what imports left that the end of the app or the computer broke off.
+fn sweep(dir: &Path) {
+    let lock = dir.join("lock");
+    let free = || std::fs::File::open(&lock).is_ok_and(|f| f.try_lock().is_ok());
+    if dir.extension().is_none() && !dir.join("project.json").exists() && free() {
+        ["audio.part", "audio.wav", "lock"].iter().for_each(|f| _ = std::fs::remove_file(dir.join(f)));
+        let _ = std::fs::remove_dir(dir); // only when nothing else is in it
+    }
+}
+
 /// Recordings whose transcript was never finished, because the app or the computer stopped. One
 /// that broke off gets its length from the sound that was saved.
 pub fn unfinished(lib: &Library) -> Vec<(PathBuf, String)> {
     let mut out = vec![];
     for dir in std::fs::read_dir(&lib.dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        sweep(&dir);
         let Some(mut p) = Library::load(&dir).ok().filter(|p| p.unfinished && dir.extension().is_none()) else { continue };
         // Another copy of the app may be recording it right now.
         let lock = dir.join("lock");
@@ -321,7 +342,8 @@ pub fn command(args: Vec<String>) -> Result<(), String> {
     let model = if speakers { Some(crate::models::speakers(&crate::settings::data_dir().ok_or("no data folder")?).ok_or("get the speaker model first, under Models in the app")?) } else { None };
     let out = out.unwrap_or_else(|| file.with_extension("txt"));
     let temp = std::env::temp_dir().join(format!("cyber-transcript-{}.wav", std::process::id()));
-    let converted = import(&file, &temp, |_| true).map_err(|e| e.to_string())?;
+    let ffmpeg = crate::settings::data_dir().map(|d| crate::ffmpeg::first(&d)).unwrap_or_default();
+    let converted = import(&file, &temp, &ffmpeg, |_| true).map_err(|e| e.to_string())? != Imported::AsItIs;
     let wav = Wav::open(if converted { &temp } else { &file }).map_err(|e| e.to_string());
     let done = wav.and_then(|wav| {
         let p = Project { tracks, ..Default::default() };
@@ -422,6 +444,36 @@ mod tests {
         assert_eq!(Library::load(&busy).unwrap().frames, 0);
         assert!(lib.list().len() == 1 && (cfg!(windows) || !empty.exists()));
         drop(lock);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_import_that_broke_off_leaves_nothing() {
+        let root = std::env::temp_dir().join(format!("ct-import-{}", std::process::id()));
+        let lib = Library { dir: root.join("library"), old: root.join("old") };
+        let make = || {
+            let dir = lib.folder().unwrap();
+            std::fs::write(dir.join("audio.part"), b"RIFF").unwrap();
+            let lock = std::fs::File::create(dir.join("lock")).unwrap();
+            (dir, lock)
+        };
+        let (gone, _) = make();
+        let (busy, lock) = make();
+        lock.lock().unwrap();
+        let (theirs, _) = make();
+        std::fs::write(theirs.join("notes.txt"), b"x").unwrap();
+        assert!(unfinished(&lib).is_empty());
+        assert!(!gone.exists() && busy.join("audio.part").exists() && theirs.join("notes.txt").exists());
+        drop(lock);
+
+        // Stopped, or not a sound: nothing is left either. What works leaves no lock.
+        let count = || std::fs::read_dir(&lib.dir).unwrap().count();
+        let (before, wav) = (count(), root.join("a.wav"));
+        ct_audio::write_wav(&wav, &[0.1; 48_000], 48_000).unwrap();
+        assert!(bring_in(&lib, &root.join("none.avi"), &[], |_| true).is_err());
+        assert_eq!(count(), before);
+        let dir = bring_in(&lib, &wav, &[], |_| true).unwrap();
+        assert!(!dir.join("lock").exists() && !Library::load(&dir).unwrap().in_time);
         let _ = std::fs::remove_dir_all(root);
     }
 

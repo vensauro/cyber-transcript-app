@@ -7,6 +7,7 @@ use crate::speak::{Job, Machine};
 use crate::theme::{Palette, is_dark};
 use crate::ui::{button, card, choice, choices, icon, tool};
 use crate::view::clock;
+use ct_audio::video::{Picture, picture};
 use ct_audio::{Mix, Player, Wav};
 use ct_core::dub::{RUSHED, fit, natural, pace};
 use ct_core::{Clip, Dub, Library, Line, Project, Timeline, Voices, words::name};
@@ -63,8 +64,8 @@ struct Open {
     project: Project,
     dub: Dub,
     wav: Arc<Wav>,
-    /// It was imported from a video that can be written again.
-    video: bool,
+    /// The video it was imported from, and whether that can be written again.
+    video: Picture,
     /// The edit made in the editor leaves parts out, which a dub does not.
     cut: bool,
     /// The dubbed sound, while nothing changed since it was made.
@@ -615,7 +616,7 @@ impl DubView {
         let left = self.left();
         json!({
             "open": self.open.as_ref().map(|o| json!({
-                "name": o.project.name, "to": o.dub.to, "video": o.video, "agreed": o.dub.agreed, "under": o.dub.under,
+                "name": o.project.name, "to": o.dub.to, "video": o.video == Picture::Copied, "stuck": matches!(o.video, Picture::Stuck(_)), "agreed": o.dub.agreed, "under": o.dub.under,
                 "cast": o.dub.cast,
                 "lines": o.dub.lines.iter().map(|l| json!({
                     "id": l.id, "who": l.who, "from": l.from as f64 / f64::from(o.project.rate), "to": l.to as f64 / f64::from(o.project.rate), "text": l.text, "said": l.said,
@@ -727,6 +728,7 @@ impl DubView {
                         .tag("checkbox", "dub-agreed", "Everyone who speaks here agreed to have their voice cloned"),
                 )
             })
+            .when_some(if let Picture::Stuck(why) = o.video { Some(why) } else { None }, |s, why| s.child(label(why).tag("text", "no-video", why)))
             .when(o.cut, |s| s.child(label("The dub covers the whole recording, with the parts that were cut in the editor.")))
     }
 
@@ -773,7 +775,7 @@ impl DubView {
     fn export_menu(&self, o: &Open, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let video = ct_audio::video::ending(&o.project.origin);
         let mut kinds = vec![("mp3", "icons/audio-lines.svg", "Audio, MP3"), ("wav", "icons/audio-lines.svg", "Audio, WAV"), ("srt", "icons/file-text.svg", "Subtitles, SRT")];
-        if o.video {
+        if o.video == Picture::Copied {
             kinds.insert(0, (video, "icons/play.svg", "Video with the new sound"));
         }
         let rows = kinds.into_iter().map(|(kind, path, label)| {
@@ -952,7 +954,7 @@ fn open(dir: &Path, to: Option<String>) -> std::io::Result<Option<Open>> {
     sweep(dir, &dub);
     let paces = dub.people().into_iter().map(|w| (w, pace(&dub.lines, w, project.rate))).collect();
     let cut = project.clips.iter().map(Clip::len).sum::<u64>() != project.frames;
-    let video = ct_audio::video::has_picture(&project.origin);
+    let video = picture(&project.origin);
     Ok(Some(Open { dir: dir.into(), project, dub, wav: Arc::new(wav), video, cut, mix: None, paces }))
 }
 

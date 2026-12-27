@@ -16,6 +16,7 @@ Written 2026-12-26. One native app to record, transcribe, edit, clone and dub. L
 | GPU backend | Vulkan, statically linked | Works on NVIDIA, AMD and Intel without shipping CUDA DLLs (about 1 GB in the old `bin/`). |
 | AI enhancement and translation | Gemma 4 E4B through llama.cpp, downloaded and run as its own program (Phase 7) | Best of nine in the one English to Brazilian Portuguese dubbing test found (one author, small test). Apache 2.0. Optional cloud provider later. |
 | Video files | `containr` and `rusty_aac`, both in Rust | The picture is copied untouched and only the sound is written anew, inside the executable, without ffmpeg. |
+| Files the app cannot read | ffmpeg: the user's own, or one that Settings downloads on Windows | AVI, WMV, FLV, TS, AC-3, DTS and many more, without making the program bigger. Never needed for the rest. |
 | Speaker labels | Nemotron 3 Diarization | Already used in the old app, about 100 MB. |
 
 ### What "one binary" means here
@@ -27,6 +28,8 @@ Written 2026-12-26. One native app to record, transcribe, edit, clone and dub. L
   download when the user asks, into one folder, each with a remove button.
 - There is no installer. One button in Settings puts the app in the Start menu, and another removes the app and what it
   left on the computer.
+- `ffmpeg` is an optional external tool, only for files the app cannot read by itself. The app does not embed
+  it, downloads its own only when the user asks, and never changes or removes one it did not download.
 - `yt-dlp` stays an optional external tool, only for YouTube import. It needs frequent updates.
 
 ## Measured on this PC
@@ -337,6 +340,54 @@ right after using the AI. No connection left the computer while the notes were w
 **What Remove cannot take away:** traces that the system itself keeps, such as the graphics driver's cache and Windows'
 list of recent programs.
 
+### Videos through ffmpeg, on Windows
+
+**What opens**, tried with 63 files of six seconds made with ffmpeg 9.1, each with a click at a known time:
+
+| | Kinds |
+|---|---|
+| By the app itself | MP4, MOV, 3GP (AAC, MP3, ALAC, Opus, PCM), also in fragments; MKV and WebM (AAC, FLAC, Opus, Vorbis, PCM); OGV; WAV, AIFF, CAF, FLAC, MP2, M4A, Opus |
+| With ffmpeg | AVI, WMV, FLV, MPG, TS, M2TS, RM; MP4 and MKV with AC-3, E-AC-3, DTS, TrueHD or AAC in 5.1; WMA, AC-3, DTS, AMR, AU, WavPack, TTA, W64, Speex, GSM |
+
+- The app's own reader goes first. ffmpeg is looked for only when that fails, or when the first bytes show a kind that only
+  ffmpeg reads. Without it, the app opens Settings, where it can be had.
+- **In time:** the click was within 25 ms of its place in every kind but WMA, whose encoder writes it 43 ms late. Holes in
+  the sound are filled with silence. Sound is never thrown away for having bad times, which ffmpeg's own filter would do: a
+  RealAudio file of 6 s had come out with 0.12 s.
+- The rate stays, and one or two channels stay. More than two are mixed to two, as ffmpeg does it. The app's own reader still
+  mixes them to one.
+- Sound from ffmpeg begins exactly where the video begins, and the project remembers it (`in_time`), so a dub goes back in
+  time also when the sound starts late. An MKV whose clock starts after hours is dubbed without hours of silence.
+- **Careful with files from anywhere:** ffmpeg is told to open only that file, and only as one of a list of kinds without
+  playlists, so a "video" that is really a list of addresses is refused. An ffmpeg beside the video or in the current folder
+  is never run. Names go in as separate arguments, after `file:`.
+- It has no window, ends within a second of Cancel, and ends with the app, also when that is killed. What a broken import leaves
+  is deleted at the next start.
+- **Several sound tracks:** the main one is taken, and in MP4 and MKV the app says that there are more. This also corrected
+  the app's own reader, which took the first one in MKV. There is no way to choose another yet.
+- **Dubbing:** AVI, WMV, FLV, MPG, TS and videos in fragments cannot be written again. The Dub page says so at the top, and
+  the `dub` command before it starts.
+- **Download** in Settings, on Windows only and only when none is found: ffmpeg 9.1 by gyan.dev from GitHub, 119 MB, checked by
+  its SHA-256 and tried before it is kept. Only the program and its licence stay, in `ffmpeg/app-9.1` of the data folder.
+  Cancel, closing the app and a damaged download leave nothing. It can be removed in Settings, and Remove Cyber Transcript
+  lists it. Only names that begin with `app-` are the app's, so a user's own ffmpeg stays. The one the user chose goes first,
+  then this one, then those of the computer. Linux shows the command to install it instead.
+- **The download was tried in the window** with a local server that sent a package made like the real one: a wrong sum, Cancel,
+  closing in the middle, the whole way to an opened WMV, a restart, and Remove. The real package was then fetched
+  with the button: 149 s, all of it the network. It opened WMV, AVI, FLV, TS and an MKV with DTS, the tests pass with it, and
+  Remove took it away.
+- **Tried in the real window on Windows**, together with the new top bar: AVI (accents, `&` and `%` in the name), WMV, FLV,
+  TS, MKV and MP4 with AC-3, and an MKV with two sounds, each imported in under a second with the right length; a video
+  without sound; Cancel, closing and killing the app in the middle of an import; no ffmpeg on the computer, a wrong program
+  chosen for it, and the right one. An MKV with AC-3 in 5.1 went through a dub made by hand and out again: the picture is the
+  same to the byte, and the sound that was not replaced is off by 0 ms.
+- **Tests:** 96 pass on Windows (all crates, with Vulkan; ffmpeg 9.1) and 96 on Linux (all crates; ffmpeg 6.1), without
+  Vulkan. Those that need ffmpeg are skipped, with a line that says so, where it is missing. Linking on Linux needs
+  `libxkbcommon-x11-dev`, as the release recipe already installs.
+- **Not tried:** files from real cameras, DVDs or television, since all were made with ffmpeg; a dub with the voice model
+  from such a file; the file dialogs, dropping a file with the mouse, and the Copy Command (Linux) and Look Again buttons; ffmpeg
+  from Scoop, Chocolatey or Snap; files on a network share; these imports in the window on Linux.
+
 ### The top bar, on Windows and Linux
 
 - The app draws its own top bar on both. The switches in it (Transcript, Corrections and Notes; Text to Speech and Dub) could
@@ -456,6 +507,7 @@ app/
     audio/    capture, playback, decode, resample, waveform peaks
     speech/   tinyasr, language detection, speaker labels
     voice/    omnivoice.cpp bindings
+    child/    starts other programs, which end when the app does
     llm/      runs llama.cpp's server and asks it
     server/   cyber-voice-server, a program of its own that speaks for the Discord bot
     ui/       GPUI

@@ -5,6 +5,7 @@ mod dub;
 mod dubbing;
 mod editor;
 mod engine;
+mod ffmpeg;
 mod enhance;
 mod files;
 mod frame;

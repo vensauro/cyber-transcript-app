@@ -58,9 +58,9 @@ fn exports_wav_and_mp3_that_open_again() {
     let (wav, mp3, back) = (temp("o.wav"), temp("o.mp3"), temp("back.wav"));
     m.export(12_000..60_000, &wav, |_| true).unwrap();
     assert_eq!(Wav::open(&wav).unwrap().frames(), 48_000);
-    assert!(!import(&wav, &back, |_| true).unwrap());
+    assert_eq!(import(&wav, &back, &[], |_| true).unwrap(), Imported::AsItIs);
     m.export(0..72_000, &mp3, |_| true).unwrap();
-    assert!(import(&mp3, &back, |_| true).unwrap());
+    assert_eq!(import(&mp3, &back, &[], |_| true).unwrap(), Imported::Written);
     let w = Wav::open(&back).unwrap();
     assert!((w.seconds() - 1.5).abs() < 0.08, "{}", w.seconds());
     let p = Peaks::build(&w).query(&w, 20_000..60_000);
@@ -69,7 +69,7 @@ fn exports_wav_and_mp3_that_open_again() {
     let gone = temp("gone.wav");
     assert!(m.export(0..72_000, &gone, |_| false).is_err());
     assert!(!gone.exists() && !gone.with_extension("part").exists());
-    assert!(import(&PathBuf::from(file!()), &gone, |_| true).is_err());
+    assert!(import(&PathBuf::from(file!()), &gone, &[], |_| true).is_err());
 }
 
 #[test]

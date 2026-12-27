@@ -15,6 +15,8 @@ pub struct Settings {
     pub from: crate::recording::From,
     /// The folder with models that other apps downloaded. Nothing: LM Studio's.
     pub models: Option<PathBuf>,
+    /// The ffmpeg program. Nothing: the one that is found.
+    pub ffmpeg: Option<PathBuf>,
 }
 
 impl Settings {

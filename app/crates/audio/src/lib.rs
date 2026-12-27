@@ -3,6 +3,7 @@
 mod convert;
 pub mod dub;
 mod echo;
+pub mod ffmpeg;
 mod fit;
 mod import;
 mod mix;
@@ -13,7 +14,7 @@ pub mod video;
 mod wav;
 
 pub use convert::{Resampler, WavWriter, resample, voice, write_wav};
-pub use import::{ENDINGS, import};
+pub use import::{ENDINGS, Imported, import};
 pub use fit::{fit, silences};
 pub use echo::Echo;
 pub use mix::Mix;

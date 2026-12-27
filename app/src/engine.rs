@@ -23,9 +23,9 @@ pub struct Package {
     pub tag: String,
     /// The stable version that build became, such as "1.2.0".
     pub name: String,
-    url: String,
+    pub url: String,
     pub bytes: u64,
-    sha256: String,
+    pub sha256: String,
 }
 
 /// The version this app was tested with.
@@ -121,25 +121,33 @@ fn tidy(data: &Path) {
 }
 
 /// Downloads and unpacks a version. It is not used yet.
-pub fn get(data: &Path, p: &Package, mut on: impl FnMut(f32) -> bool) -> Result<Version, String> {
+pub fn get(data: &Path, p: &Package, on: impl FnMut(f32) -> bool) -> Result<Version, String> {
     tidy(data);
-    let (dir, packed, new) = (folder(data).join(&p.tag), folder(data).join(format!("{}.pack", p.tag)), folder(data).join(format!("{}.new", p.tag)));
+    let files = unpacked(p, &folder(data).join(&p.tag), SERVER, needed, on)?;
+    Ok(Version { tag: p.tag.clone(), name: p.name.clone(), files })
+}
+
+/// Downloads a package and puts the files that are needed into the folder `dir`, which appears only when all
+/// is there. One of them has to be `program`.
+pub fn unpacked(p: &Package, dir: &Path, program: &str, needed: fn(&str) -> bool, mut on: impl FnMut(f32) -> bool) -> Result<Vec<(PathBuf, u64)>, String> {
+    let beside = |end: &str| dir.with_file_name(format!("{}.{end}", p.tag));
+    let (packed, new) = (beside("pack"), beside("new"));
     let done = (|| {
         fetch(&p.url, p.bytes, &p.sha256, &packed, |n| on(n as f32 / p.bytes as f32))?;
         let file = std::fs::File::open(&packed).map_err(|e| e.to_string())?;
-        let files = unpack(file, &new).map_err(|e| match e.raw_os_error() {
+        let files = unpack(file, &new, needed).map_err(|e| match e.raw_os_error() {
             Some(225 | 226) if cfg!(windows) => {
-                format!("Windows or an antivirus blocked the engine: {e}")
+                format!("Windows or an antivirus blocked it: {e}")
             }
-            _ => format!("the engine could not be unpacked: {e}"),
+            _ => format!("it could not be unpacked: {e}"),
         })?;
-        if !files.iter().any(|f| f.0 == Path::new(SERVER)) {
+        if !files.iter().any(|f| f.0 == Path::new(program)) {
             return Err("this version comes without the program the app needs.".into());
         }
         // One that is damaged makes room for the new one.
-        crate::remove::delete(&dir).map_err(|e| e.to_string())?;
-        std::fs::rename(&new, &dir).map_err(|e| e.to_string())?;
-        Ok(Version { tag: p.tag.clone(), name: p.name.clone(), files })
+        crate::remove::delete(dir).map_err(|e| e.to_string())?;
+        std::fs::rename(&new, dir).map_err(|e| e.to_string())?;
+        Ok(files)
     })();
     let _ = std::fs::remove_file(&packed);
     let _ = crate::remove::delete(&new);
@@ -161,7 +169,7 @@ fn needed(name: &str) -> bool {
 }
 
 /// The place for a file of a package. All go into one folder, whatever path the package gives them.
-fn place<'a>(path: &'a Path) -> Option<&'a str> {
+fn place(path: &Path, needed: fn(&str) -> bool) -> Option<&str> {
     let plain = path.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
     path.file_name()?.to_str().filter(|n| plain && needed(n))
 }
@@ -177,7 +185,7 @@ fn write(from: &mut impl Read, to: &Path, left: &mut u64) -> io::Result<u64> {
 }
 
 #[cfg(windows)]
-fn unpack(from: impl Read + Seek, to: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+fn unpack(from: impl Read + Seek, to: &Path, needed: fn(&str) -> bool) -> io::Result<Vec<(PathBuf, u64)>> {
     let _ = crate::remove::delete(to);
     std::fs::create_dir_all(to)?;
     let mut z = zip::ZipArchive::new(from).map_err(io::Error::other)?;
@@ -185,7 +193,7 @@ fn unpack(from: impl Read + Seek, to: &Path) -> io::Result<Vec<(PathBuf, u64)>> 
     for i in 0..z.len() {
         let mut f = z.by_index(i).map_err(io::Error::other)?;
         let path = PathBuf::from(f.name());
-        let Some(name) = place(&path).filter(|_| f.is_file()) else { continue };
+        let Some(name) = place(&path, needed).filter(|_| f.is_file()) else { continue };
         let n = write(&mut f, &to.join(name), &mut left)?;
         files.push((name.into(), n));
     }
@@ -193,7 +201,7 @@ fn unpack(from: impl Read + Seek, to: &Path) -> io::Result<Vec<(PathBuf, u64)>> 
 }
 
 #[cfg(not(windows))]
-fn unpack(from: impl Read + Seek, to: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+fn unpack(from: impl Read + Seek, to: &Path, needed: fn(&str) -> bool) -> io::Result<Vec<(PathBuf, u64)>> {
     use std::os::unix::fs::PermissionsExt;
     let _ = crate::remove::delete(to);
     std::fs::create_dir_all(to)?;
@@ -202,10 +210,10 @@ fn unpack(from: impl Read + Seek, to: &Path) -> io::Result<Vec<(PathBuf, u64)>> 
     for f in t.entries()? {
         let mut f = f?;
         let path = f.path()?.into_owned();
-        let Some(name) = place(&path) else { continue };
+        let Some(name) = place(&path, needed) else { continue };
         if f.header().entry_type().is_symlink() {
             // The libraries have short names that lead to the full ones beside them.
-            let target = f.link_name()?.and_then(|t| place(&t).filter(|n| t.as_os_str() == *n).map(str::to_owned));
+            let target = f.link_name()?.and_then(|t| place(&t, needed).filter(|n| t.as_os_str() == *n).map(str::to_owned));
             links.push((name.to_owned(), target.ok_or_else(|| io::Error::other("a link leads out of the package"))?));
         } else if f.header().entry_type().is_file() {
             let n = write(&mut f, &to.join(name), &mut left)?;
@@ -262,21 +270,24 @@ fn newer_at(github: &str, than: &str) -> Result<Option<Package>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::net::TcpListener;
 
     /// A package with one engine file of these bytes, and things that must not be unpacked.
     fn package(server: &[u8]) -> Vec<u8> {
+        pack(&[(&format!("build/{SERVER}"), server), ("build/llama-cli.exe", b"not needed"), (&format!("../{SERVER}"), b"outside"), ("build/LICENSE", b"MIT")])
+    }
+
+    /// These files as a package for this system.
+    pub fn pack(all: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write;
-        let all: [(String, &[u8]); 4] =
-            [(format!("build/{SERVER}"), server), ("build/llama-cli.exe".into(), b"not needed"), (format!("../{SERVER}"), b"outside"), ("build/LICENSE".into(), b"MIT")];
         #[cfg(windows)]
         {
             let mut z = zip::ZipWriter::new(io::Cursor::new(vec![]));
             for (name, bytes) in all {
-                z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
                 z.write_all(bytes).unwrap();
             }
             z.finish().unwrap().into_inner()
@@ -290,7 +301,7 @@ mod tests {
                 h.set_size(bytes.len() as u64);
                 h.set_mode(0o644);
                 h.set_cksum();
-                t.append(&h, bytes).unwrap();
+                t.append(&h, *bytes).unwrap();
             }
             let mut z = t.into_inner().unwrap();
             z.flush().unwrap();
@@ -333,6 +344,13 @@ mod tests {
             }
         });
         home
+    }
+
+    /// A package that can be downloaded.
+    pub fn serve_pack(pack: Vec<u8>, tag: &str) -> Package {
+        let bytes = pack.len() as u64;
+        let sha256 = Sha256::digest(&pack).iter().map(|b| format!("{b:02x}")).collect();
+        Package { tag: tag.into(), name: "1".into(), url: format!("{}/pack", github("b1", pack, None)), bytes, sha256 }
     }
 
     #[test]

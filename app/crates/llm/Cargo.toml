@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ct-child = { path = "../child" }
 getrandom = "0.3"
 serde_json = "1"
 

@@ -45,6 +45,20 @@ There is no installer. Put the file where it should stay, and use the app's own 
 - **Settings, Install** puts the app in the Start menu. **Remove Cyber Transcript…** lists everything the app keeps, with
   sizes, and deletes it and the program. Your recordings, transcripts and voices stay unless you tick them.
 
+## Videos, and ffmpeg
+
+The app opens these by itself: MP4, MOV, MKV and WebM with the usual sound (AAC, MP3, Opus, Vorbis, FLAC, ALAC, PCM), and
+MP3, M4A, WAV, Ogg, Opus, FLAC, AIFF and CAF files. For the others, such as AVI, WMV, FLV, MPG, TS, or an MKV with AC-3 or
+DTS sound, it uses [ffmpeg](https://ffmpeg.org) when the computer has it. It takes only the sound and changes nothing else.
+
+ffmpeg is not part of the app, which finds it on the `PATH` or where winget, Scoop, Chocolatey and Linux put it. Settings
+shows which one is used, and lets you choose another. When there is none, **Settings, Download** gets one on Windows (119 MB, by
+[gyan.dev](https://www.gyan.dev/ffmpeg/builds/)), for this app only, and Remove takes it away again. `winget install
+Gyan.FFmpeg` works too. On Linux, install it as your system does.
+
+A dub goes back into MP4, MOV, MKV and WebM videos (WebM becomes MKV). For the other kinds the app says beforehand that
+only the sound and the subtitles can be saved.
+
 ## Without a window
 
 ```

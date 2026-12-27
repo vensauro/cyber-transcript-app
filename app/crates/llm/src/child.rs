@@ -1,5 +1,6 @@
 //! The engine's process. It cannot outlive the app, however the app ends.
 
+use ct_child::Tied;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
@@ -24,10 +25,8 @@ struct Told {
 }
 
 pub struct Child {
-    process: std::process::Child,
+    tied: Tied,
     told: Arc<Mutex<Told>>,
-    #[cfg(windows)]
-    _leash: leash::Leash,
 }
 
 impl Child {
@@ -44,32 +43,8 @@ impl Child {
             // Whatever it wants to keep stays in its own folder, which goes away with it.
             c.current_dir(home).env("LLAMA_CACHE", home.join("cache"));
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt;
-            let app = std::process::id();
-            // SAFETY: only calls that are allowed between fork and exec.
-            unsafe {
-                c.pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    // The app may have ended just before.
-                    if libc::getppid() as u32 != app { Err(io::ErrorKind::Interrupted.into()) } else { Ok(()) }
-                });
-            }
-        }
-        let mut process = c.spawn().map_err(|e| why(&e))?;
-        #[cfg(windows)]
-        let _leash = leash::Leash::hold(&process).map_err(|e| {
-            let _ = process.kill();
-            format!("Windows did not let the app keep hold of the engine: {e}")
-        })?;
+        let mut tied = Tied::start(&mut c).map_err(|e| why(&e))?;
+        let process = &mut tied.process;
         let told = Arc::<Mutex<Told>>::default();
         let pipes: [Option<Box<dyn Read + Send>>; 2] = [process.stdout.take().map(|p| Box::new(p) as _), process.stderr.take().map(|p| Box::new(p) as _)];
         for pipe in pipes.into_iter().flatten() {
@@ -90,12 +65,7 @@ impl Child {
                 }
             });
         }
-        Ok(Child {
-            process,
-            told,
-            #[cfg(windows)]
-            _leash,
-        })
+        Ok(Child { tied, told })
     }
 
     pub fn port(&self) -> Option<u16> {
@@ -109,7 +79,7 @@ impl Child {
 
     /// Why it is not running any more. Nothing while it runs.
     pub fn ended(&mut self) -> Option<String> {
-        let status = match self.process.try_wait() {
+        let status = match self.tied.process.try_wait() {
             Ok(None) => return None,
             Ok(Some(s)) => s,
             Err(e) => return Some(e.to_string()),
@@ -128,7 +98,7 @@ impl Child {
     /// made of the engine's programs only when the process ends in the usual way, and without that every
     /// start takes as long as the first one.
     pub fn opened(&self) {
-        OPEN.lock().unwrap_or_else(|e| e.into_inner()).push(self.process.id());
+        OPEN.lock().unwrap_or_else(|e| e.into_inner()).push(self.tied.process.id());
     }
 }
 
@@ -166,9 +136,9 @@ fn ask_to_end(process: u32) {
 }
 
 #[cfg(windows)]
-use leash::alive;
+use console::alive;
 #[cfg(windows)]
-pub use leash::end;
+pub use console::end;
 /// Only Windows needs this.
 #[cfg(not(windows))]
 pub fn end(_: u32) {}
@@ -176,17 +146,15 @@ pub fn end(_: u32) {}
 impl Drop for Child {
     fn drop(&mut self) {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-        let was_open = open.iter().position(|&p| p == self.process.id()).map(|n| open.swap_remove(n)).is_some();
+        let was_open = open.iter().position(|&p| p == self.tied.process.id()).map(|n| open.swap_remove(n)).is_some();
         drop(open);
-        if was_open && matches!(self.process.try_wait(), Ok(None)) {
-            ask_to_end(self.process.id());
+        if was_open && matches!(self.tied.process.try_wait(), Ok(None)) {
+            ask_to_end(self.tied.process.id());
             let until = Instant::now() + PATIENCE;
-            while matches!(self.process.try_wait(), Ok(None)) && Instant::now() < until {
+            while matches!(self.tied.process.try_wait(), Ok(None)) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        let _ = self.process.kill();
-        let _ = self.process.wait();
     }
 }
 
@@ -212,19 +180,13 @@ fn port(line: &str) -> Option<u16> {
     digits.parse().ok().filter(|p| *p != 0)
 }
 
-/// Windows ends every process in a job when the last handle to the job closes, and an app that ends, even
-/// by breaking, closes all of its handles.
+/// Asking a program to end, through its console.
 #[cfg(windows)]
-mod leash {
+mod console {
     use std::ffi::c_void;
-    use std::io;
-    use std::os::windows::io::AsRawHandle;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn CreateJobObjectW(security: *const c_void, name: *const u16) -> *mut c_void;
-        fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, size: u32) -> i32;
-        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn CloseHandle(h: *mut c_void) -> i32;
         fn OpenProcess(access: u32, inherit: i32, process: u32) -> *mut c_void;
         fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
@@ -263,54 +225,6 @@ mod leash {
             }
         }
     }
-
-    /// JOBOBJECT_EXTENDED_LIMIT_INFORMATION.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Limits {
-        times: [i64; 2],
-        flags: u32,
-        sets: [usize; 2],
-        processes: u32,
-        affinity: usize,
-        classes: [u32; 2],
-        io: [u64; 6],
-        memory: [usize; 4],
-    }
-
-    pub struct Leash(*mut c_void);
-
-    // SAFETY: a handle may be used and closed on any thread.
-    unsafe impl Send for Leash {}
-
-    impl Leash {
-        pub fn hold(p: &std::process::Child) -> io::Result<Leash> {
-            let limits = Limits { flags: 0x2000, ..Default::default() }; // KILL_ON_JOB_CLOSE
-            // SAFETY: the struct has the size it is said to have, and the handles are open.
-            unsafe {
-                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if job.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                let job = Leash(job);
-                let size = size_of::<Limits>() as u32;
-                if SetInformationJobObject(job.0, 9, (&raw const limits).cast(), size) == 0 || AssignProcessToJobObject(job.0, p.as_raw_handle()) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(job)
-            }
-        }
-    }
-
-    impl Drop for Leash {
-        fn drop(&mut self) {
-            // SAFETY: closed once.
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-
-    #[cfg(target_pointer_width = "64")]
-    const _: () = assert!(size_of::<Limits>() == 144);
 }
 
 #[cfg(test)]
