@@ -4,13 +4,16 @@ mod bench;
 mod dub;
 mod dubbing;
 mod editor;
+mod engine;
 mod enhance;
 mod files;
 mod icons;
 mod job;
+mod menu;
 mod models;
 mod new_voice;
 mod recording;
+mod remove;
 mod settings;
 mod shell;
 mod speak;
@@ -26,13 +29,18 @@ use std::path::PathBuf;
 
 fn main() {
     let mut words = std::env::args_os().skip(1).map(|w| w.to_string_lossy().into_owned());
-    let command = match words.next().as_deref() {
+    let first = words.next();
+    if first.as_deref() == Some(ct_llm::END) {
+        return words.next().and_then(|n| n.parse().ok()).into_iter().for_each(ct_llm::end);
+    }
+    let command = match first.as_deref() {
         Some("speak") => Some(speak::run as fn(Vec<String>) -> Result<(), String>),
         Some("dub") => Some(dubbing::command as _),
         Some("enhance") => Some(enhance::command as _),
         Some("transcribe") => Some(job::command as _),
         _ => None,
     };
+    std::thread::spawn(|| remove::sweep(&std::env::temp_dir()));
     if let Some(run) = command {
         if let Err(e) = run(words.collect()) {
             eprintln!("{e}");
@@ -84,5 +92,10 @@ fn main() {
             cx.new(|cx| shell::Shell::new(start, window, cx))
         })
         .detach_and_log_err(cx);
+        cx.on_app_quit(|_| {
+            ct_llm::end_all();
+            async {}
+        })
+        .detach();
     });
 }

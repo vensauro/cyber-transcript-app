@@ -14,16 +14,19 @@ Written 2026-12-26. One native app to record, transcribe, edit, clone and dub. L
 | Speech to text | tinyasr | Rust library with no dependencies, live and file modes, word timestamps, punctuation. |
 | Voice cloning and dubbing | OmniVoice through `omnivoice.cpp` | Closest voice match of the models compared, and it can generate speech at an exact length. |
 | GPU backend | Vulkan, statically linked | Works on NVIDIA, AMD and Intel without shipping CUDA DLLs (about 1 GB in the old `bin/`). |
-| AI enhancement and translation | Gemma 4 E4B through llama.cpp | Best of nine in the one English to Brazilian Portuguese dubbing test found (one author, small test). Runs on the same ggml as OmniVoice. Apache 2.0. Optional cloud provider later. |
+| AI enhancement and translation | Gemma 4 E4B through llama.cpp, downloaded and run as its own program (Phase 7) | Best of nine in the one English to Brazilian Portuguese dubbing test found (one author, small test). Apache 2.0. Optional cloud provider later. |
 | Video files | `containr` and `rusty_aac`, both in Rust | The picture is copied untouched and only the sound is written anew, inside the executable, without ffmpeg. |
 | Speaker labels | Nemotron 3 Diarization | Already used in the old app, about 100 MB. |
 
 ### What "one binary" means here
 
-- The executable contains the UI, all engines, and the English/Spanish/Italian/Portuguese speech model
-  (32 MB compressed) with voice detection and language detection (6 MB). Transcription works offline on first launch.
-- OmniVoice (about 945 MB at Q8), the AI model (4.2 GB) and speaker labels download on first use,
-  into one folder with a delete button.
+- The executable contains the UI, the engines for transcription and for voices, and the English/Spanish/Italian/Portuguese
+  speech model (32 MB compressed) with voice detection and language detection (6 MB). Transcription works offline on
+  first launch.
+- OmniVoice (about 945 MB at Q8), the AI model (4.2 GB), the engine that runs it (llama.cpp, 31 MB) and speaker labels
+  download when the user asks, into one folder, each with a remove button.
+- There is no installer. One button in Settings puts the app in the Start menu, and another removes the app and what it
+  left on the computer.
 - `yt-dlp` stays an optional external tool, only for YouTube import. It needs frequent updates.
 
 ## Measured on this PC
@@ -228,6 +231,76 @@ Not measured yet: how close the clone sounds to the person, which needs a human 
   recordings much longer than an hour.
 - Before and after examples are in `samples/phase5`, which is not in git.
 
+### Phase 7: a downloaded llama.cpp, Install and Remove
+
+Decided by the user on 2026-12-27: still one binary and no installer, but llama.cpp is downloaded, as LM Studio does, and
+not embedded. One button removes what the app put on the system, another puts it in the Start menu, and the folder of
+models that are already downloaded is a setting.
+
+**The embedded llama.cpp, checked:**
+
+| For downloading it | Against |
+|---|---|
+| It moves fast: 100 builds in the last 5 days, and a stable release about every 10 days. New models and fixes need a new engine, and embedded that means a new app. | Our copy was neither old nor known to be unsafe. It is the official commit `72a780e6a6b5` of 2026-12-04. GitHub does not find the short form, only the full one. It is newer than the fixes of all 13 published security notices, the last of which is from March 2026. |
+| Reading a model file has had serious holes (7 of the 13 notices). In a process of its own, a broken engine or model does not take the app down. | The process runs as the same user. That protects from crashes, not from a malicious model. |
+| Its C API changes between versions. The app uses only three addresses of the server. | The app now depends on the names of command line options, which change too. So the version is fixed, and a new one has to pass a test. |
+| It shared one ggml with OmniVoice, so neither could be updated alone. | 31 MB more to download, and a program that an antivirus may block. |
+
+- **OmniVoice stays embedded, with its ggml 1.2.0.** Its reader of GGUF files is the same as in that commit, byte by byte,
+  with the fixes for CVE-2025-53630, CVE-2026-27940 and CVE-2026-33298. The only change upstream made to it since then is
+  about writing files. It opens only the two files whose SHA-256 the app checked when it downloaded them.
+
+**How it is built:**
+
+- The official package from GitHub `ggml-org/llama.cpp`, for Vulkan, only when the user asks. Tested version: `b13368`,
+  which is the stable `v1.2.0`, fixed in the app with its size and SHA-256. CUDA is left out: over 600 MB on Windows.
+- Only `llama-server` and its libraries are unpacked. The other programs in the package are not needed.
+- "Check for Update" looks for a newer stable version. It is used only after it has opened the model and answered, and
+  the one before stays, to go back to. Nothing updates by itself.
+- The server listens on 127.0.0.1 only, on a port the system picks, and asks for a random key that is not on the command
+  line. It has no window, and ends with the app however the app ends (a job object on Windows, a signal on Linux).
+- The app sends tokens, not text, so words of a transcript never become special tokens.
+- When it is done, the engine is asked to end by itself (Ctrl+Break in a console nobody sees, SIGTERM on Linux), and is
+  only killed if it does not. NVIDIA's driver keeps the programs it compiled only then. Killed each time, the engine took
+  20 s to start on every run. Ended well, it takes 4 s.
+- An answer that repeats the question is guessed from it, 48 tokens at a time after any three that match. On questions
+  like the app's this is 6.5 times faster than no guessing, and 20% faster than 16 at a time.
+- **Install** makes one shortcut in the Start menu (a `.desktop` file on Linux). It does not copy the program.
+- **Remove** lists only names the app gives, with sizes. The user's recordings, voices, speech and the older app's
+  `archives` are unticked. Links are deleted as links. On Windows a hidden `cmd` deletes the program once it has ended.
+- Temporary files of runs that were cut short are deleted a day later, when the app starts.
+
+**Measured** (Ryzen 5 5600X, RTX 5060 Ti, the same model, Phase 5's program against this one, on the same afternoon with
+other programs open):
+
+| Sample | Corrections before | after | Notes before | after |
+|---|---|---|---|---|
+| 1, Portuguese, 5 min | 11.0 s | 7.2 to 7.6 s | 7.5 s | 8.0 to 9.8 s |
+| 2, Portuguese, noisy | 9.0 s | 7.0 s | 8.5 s | 8.9 s |
+| 3, English | 6.3 s | 6.4 s | 10.5 s | 8.5 s |
+| 4, English, noisy | 4.6 s | 6.2 s | 5.1 s | 5.5 s |
+| 5, English, 1 hour | 40.5 to 41.0 s | 42.4 to 43.5 s | 26.5 to 28.6 s | 34.9 to 35.9 s |
+
+- Samples 2 to 4 were run once each, guessing 16 at a time. Loading the model is part of the corrections' time.
+- Corrections and notes: the same, word for word, in samples 1 to 4. In the hour of sample 5 there is one correction
+  more ("guest" to "guess"), and three lines of the notes differ. One line of thirteen in the dub was worded differently.
+- The first use of an engine on a computer takes up to a minute longer, while the driver compiles its programs.
+- The program went from 128.8 to 126.5 MB, only 2% smaller. The engine takes 31 MB to download and 63 MB on disk.
+
+**Tried in the real window on Windows, with a test folder:** the engine's download from GitHub, corrections, notes, a dub
+to its exported video, stopping, the engine killed in the middle (a clear message, and the next try works), an update to
+`b13733` from a pretended GitHub, going back, no network, a models folder with an accent in its name, Install, and Remove
+right after using the AI. No connection left the computer while the notes were written.
+
+- That update found a real problem: the newer engine writes "localhost" where the tested one writes "127.0.0.1", and the
+  app waited for ever. It now reads both, and gives up on an engine that is silent for five minutes.
+- On Linux the tests pass, the real engine answers on the processor, and it ends when the app is killed. The window, the
+  graphics card, Install and Remove were not tried there.
+- Not tried: an antivirus that really blocks the engine, AMD and Intel cards, and a computer with no internet at all.
+
+**What Remove cannot take away:** traces that the system itself keeps, such as the graphics driver's cache and Windows'
+list of recent programs.
+
 ## Cloning model comparison
 
 | Model | Portuguese voice similarity | Portuguese word errors | Weights licence | Verdict |
@@ -338,12 +411,12 @@ app/
     audio/    capture, playback, decode, resample, waveform peaks
     speech/   tinyasr, language detection, speaker labels
     voice/    omnivoice.cpp bindings
-    llm/      llama.cpp bindings
+    llm/      runs llama.cpp's server and asks it
     ui/       GPUI
   src/main.rs window by default, `serve` for headless
 ```
 
-- OmniVoice and llama.cpp share **one** copy of ggml, the one in `omnivoice.cpp`. Two would clash.
+- The only ggml in the executable is the one in `omnivoice.cpp`. llama.cpp has its own, in its own process.
 - Audio capture code from the old GPUI app is worth reusing. The Whisper code is not.
 
 ## Phases
@@ -357,6 +430,7 @@ app/
 | **4. Dubbing** | Translate, clone, fit timing, export | A short English video is dubbed into Portuguese in sync |
 | **5. AI enhancement** | Correction diff, glossary, summaries | Meeting notes are generated fully offline |
 | **6. Bot server** | Linux headless mode | The bot runs against it unmodified |
+| **7. Downloaded engine, clean removal** | llama.cpp downloaded instead of embedded; Install and Remove buttons; a folder for models already downloaded | The AI works as before with the downloaded engine, and Remove leaves nothing the app made |
 
 **Qt decision:** GPUI stays. It met the Phase 0 target with almost all of each frame to spare.
 

@@ -2,6 +2,7 @@
 
 #[cfg(feature = "pilot")]
 mod pilot;
+mod system;
 
 use crate::bench::Bench;
 use crate::dub::{DubEvent, DubView};
@@ -126,6 +127,7 @@ pub struct Shell {
     fetches: Vec<Fetch>,
     /// The model whose removal waits for a second click.
     sure_model: Option<Model>,
+    system: system::System,
     /// Files being brought in, with the seconds done.
     importing: Vec<(u64, SharedString, f64)>,
     imports: u64,
@@ -172,7 +174,7 @@ fn listen(orders: mpsc::Receiver<Order>, reports: async_channel::Sender<Report>)
 }
 
 /// A line of a settings page.
-fn row(p: Palette, label: &'static str, hint: &'static str, first: bool) -> Div {
+fn row(p: Palette, label: &'static str, hint: impl Into<SharedString>, first: bool) -> Div {
     div()
         .min_h(px(ROW_HEIGHT))
         .px(px(12.0))
@@ -182,7 +184,7 @@ fn row(p: Palette, label: &'static str, hint: &'static str, first: bool) -> Div 
         .justify_between()
         .gap(px(16.0))
         .when(!first, |s| s.border_t_1().border_color(p.separator))
-        .child(div().min_w_0().child(label).child(div().text_size(px(11.0)).text_color(p.secondary).child(hint)))
+        .child(div().min_w_0().child(label).child(div().text_size(px(11.0)).text_color(p.secondary).child(hint.into())))
 }
 
 impl Shell {
@@ -207,7 +209,7 @@ impl Shell {
                 DubEvent::Listen(dir, name) => this.transcribe(dir.clone(), name.clone(), cx),
                 DubEvent::Models => {
                     this.area = Area::Models;
-                    this.say("Dubbing needs two models: one translates, the other speaks. Download them here once.", cx);
+                    this.say("Dubbing needs the AI engine and the language model to translate, and OmniVoice to speak. Download them here once.", cx);
                 }
             }),
             cx.observe(&dub, |_, _, cx| cx.notify()),
@@ -288,6 +290,7 @@ impl Shell {
             new_voice: None,
             fetches: vec![],
             sure_model: None,
+            system: Default::default(),
             importing: vec![],
             imports: 0,
             listens: vec![],
@@ -717,9 +720,9 @@ impl Shell {
         if self.helps.iter().any(|h| h.dir == dir && h.want == want) {
             return;
         }
-        if Model::Writer.files(&self.data).is_none() {
+        if Model::Writer.files(&self.data).is_none() || crate::engine::server(&self.data).is_err() {
             self.area = Area::Models;
-            return self.say("Corrections and notes need the language model. Download it here once.", cx);
+            return self.say("Corrections and notes need the AI engine and the language model. Download them here once.", cx);
         }
         let work = editor.read(cx).for_ai(self.settings.names.clone());
         let stop = Arc::<AtomicBool>::default();
@@ -947,15 +950,9 @@ impl Shell {
         let dub = self.dub.read(cx);
         let dubs = dub.busy().map(|(what, part)| (dub.name(), part.map_or("Waiting".into(), |p| format!("{what} {:.0}%", p * 100.0)), part));
         let helps = self.helps.iter().map(|h| (h.name.clone(), h.part.map_or("Waiting".into(), |p| format!("{} {:.0}%", h.want.doing(), p * 100.0)), h.part));
-        let gets = self.fetches.iter().map(|f| {
-            let name = match f.model {
-                Model::Voices => "OmniVoice",
-                Model::Speakers => "Speaker model",
-                Model::Writer => "Language model",
-            };
-            (name.into(), format!("Downloading {:.0}%", f.part * 100.0), Some(f.part))
-        });
-        let work = imports.chain(listens).chain(speaks).chain(dubs).chain(helps).chain(gets).take(5).map(|(name, state, part)| {
+        let gets = self.fetches.iter().map(|f| (system::name_of(f.model).into(), format!("Downloading {:.0}%", f.part * 100.0), Some(f.part)));
+        let fits = self.system.fitting.iter().map(|f| ("AI engine".into(), f.part.map_or(f.what.into(), |p| format!("{} {:.0}%", f.what, p * 100.0)), f.part));
+        let work = imports.chain(listens).chain(speaks).chain(dubs).chain(helps).chain(gets).chain(fits).take(5).map(|(name, state, part)| {
             div()
                 .px(px(8.0))
                 .py(px(6.0))
@@ -1320,7 +1317,7 @@ impl Shell {
                 );
             }
             if model.is_borrowed(&self.data) {
-                return div().text_color(p.secondary).child("From LM Studio");
+                return div().text_color(p.secondary).child("From your models folder");
             }
             let asked = self.sure_model == Some(model);
             div().child(
@@ -1332,12 +1329,14 @@ impl Shell {
         let speakers = buttons(Model::Speakers, "speakers", cx).flex_none();
         let voices = buttons(Model::Voices, "omnivoice", cx).flex_none();
         let writer = buttons(Model::Writer, "writer", cx).flex_none();
+        let engine = self.engine_row(p, false, cx);
         div().flex_1().px(px(20.0)).child(
             card(p)
                 .child(row(p, "Transcription", "tinyasr. Portuguese, English, Spanish and Italian.", true).child(div().flex_none().text_color(p.secondary).child("Inside the app")))
                 .child(row(p, "Who speaks", "Nemotron 3 Diarization by NVIDIA. Tells up to eight people apart, on this computer.", false).child(speakers))
                 .child(row(p, "Voices", "OmniVoice by k2-fsa. Speaks in a cloned voice, on this computer. Not for commercial use.", false).child(voices))
-                .child(row(p, "Writing", crate::models::WRITER_ABOUT, false).child(writer)),
+                .child(row(p, "Writing", crate::models::WRITER_ABOUT, false).child(writer))
+                .child(engine),
         )
     }
 
@@ -1375,6 +1374,7 @@ impl Shell {
                     })),
                 )),
         )
+        .child(self.system_rows(p, cx))
     }
 }
 
@@ -1443,6 +1443,7 @@ impl Render for Shell {
                     .child(body)
                     .when_some(self.new_voice.as_ref().filter(|_| self.area == Area::Editor), |s, (form, _)| s.child(form.clone())),
             )
+            .children(self.leaving(p, cx))
             .when_some(self.notice.clone(), |s, (text, _)| {
                 // Hushpen's floating dark pill.
                 s.child(

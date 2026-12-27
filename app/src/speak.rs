@@ -69,19 +69,32 @@ impl Machine {
         if self.writer.is_none() {
             let file = self.model.clone().or_else(|| Model::Writer.files(&self.data)?.pop());
             let file = file.ok_or("the language model is not there. Download it under Models.")?;
-            let Some(mut w) = Writer::load(&file, &mut on)? else { return Ok(None) };
-            // The first time ever, the graphics driver compiles its programs here, for up to a minute.
-            if w.ask("Translate into Spanish.", "Good morning, everyone.", 8, on)?.is_none() {
-                return Ok(None);
-            }
-            self.writer = Some(w);
+            self.writer = start(&crate::engine::server(&self.data)?, &file, &mut on)?;
         }
         Ok(self.writer.as_mut())
+    }
+
+    /// Whether an engine opens the model and answers. `false` when stopped.
+    pub fn try_engine(&mut self, server: &Path, on: impl FnMut() -> bool) -> Result<bool, String> {
+        self.rest();
+        let file = Model::Writer.files(&self.data).and_then(|mut f| f.pop()).ok_or("there is no language model to test it with")?;
+        Ok(start(server, &file, on)?.is_some())
     }
 
     /// Gives the memory back. After a failure the next try then starts clean.
     pub fn rest(&mut self) {
         (self.engine, self.writer) = (None, None);
+    }
+}
+
+/// Starts the engine with a model. Nothing when stopped.
+fn start(server: &Path, file: &Path, mut on: impl FnMut() -> bool) -> Result<Option<Writer>, String> {
+    let Some(mut w) = Writer::load(server, file, &mut on)? else { return Ok(None) };
+    // The first time ever, the graphics driver compiles its programs here, for up to a minute.
+    let said = w.ask("Translate into Spanish.", "Good morning, everyone.", 8, on)?;
+    match said {
+        Some(s) if s.is_empty() => Err("the engine opened the model but gave no answer".into()),
+        said => Ok(said.map(|_| w)),
     }
 }
 

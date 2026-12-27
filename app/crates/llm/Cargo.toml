@@ -3,11 +3,10 @@ name = "ct-llm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-links = "llama"
 
 [dependencies]
-# It brings the one ggml that both models run on.
-ct-voice = { path = "../voice" }
+getrandom = "0.3"
+serde_json = "1"
 
-[build-dependencies]
-cc = { version = "1", features = ["parallel"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

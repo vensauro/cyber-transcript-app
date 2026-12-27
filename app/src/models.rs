@@ -4,6 +4,8 @@ use ct_speech::who;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// A file of a model, checked by its size and its SHA-256.
 struct Part {
@@ -50,6 +52,8 @@ pub enum Model {
 }
 
 impl Model {
+    pub const ALL: [Model; 3] = [Model::Speakers, Model::Voices, Model::Writer];
+
     fn parts(self) -> &'static [Part] {
         match self {
             Model::Speakers => &SPEAKERS,
@@ -60,23 +64,32 @@ impl Model {
 
     /// Its files, when all of them are there.
     pub fn files(self, data: &Path) -> Option<Vec<PathBuf>> {
-        self.parts().iter().map(|p| p.found(data)).collect::<Option<_>>().or_else(|| Some(vec![self.borrowed()?]))
+        self.parts().iter().map(|p| p.found(data)).collect::<Option<_>>().or_else(|| self.borrowed(data))
     }
 
-    /// The same model as another app on this computer keeps it. It is only read, never changed or removed.
-    fn borrowed(self) -> Option<PathBuf> {
-        let home = std::env::home_dir()?.join(".lmstudio");
-        (self == Model::Writer).then(|| lm_studio(&home, 3_500_000_000))?
+    /// Every file it can leave here, also those of a download that was cut short.
+    pub fn places(self, data: &Path) -> Vec<PathBuf> {
+        let whole = self.parts().iter().map(|p| data.join("models").join(p.path));
+        whole.flat_map(|p| [p.with_extension("part"), p]).collect()
     }
 
-    /// Whether it works from another app's file.
+    /// The same model in the folder of models that are already on this computer. It is only read, never
+    /// changed or removed.
+    fn borrowed(self, data: &Path) -> Option<Vec<PathBuf>> {
+        let all = seen(&folder(data)?);
+        let same = |p: &Part| all.iter().find(|(f, n)| *n == p.bytes && f.file_name() == Path::new(p.path).file_name()).map(|f| f.0.clone());
+        let whole = self.parts().iter().map(same).collect::<Option<_>>();
+        whole.or_else(|| (self == Model::Writer).then(|| Some(vec![gemma(&all, 3_500_000_000)?]))?)
+    }
+
+    /// Whether it works from another app's files.
     pub fn is_borrowed(self, data: &Path) -> bool {
-        self.parts().iter().any(|p| p.found(data).is_none()) && self.borrowed().is_some()
+        self.parts().iter().any(|p| p.found(data).is_none()) && self.borrowed(data).is_some()
     }
 
     /// Bytes still to download.
     pub fn missing(self, data: &Path) -> u64 {
-        if self.borrowed().is_some() {
+        if self.borrowed(data).is_some() {
             return 0;
         }
         self.parts().iter().filter(|p| p.found(data).is_none()).map(|p| p.bytes).sum()
@@ -92,18 +105,62 @@ impl Model {
     }
 }
 
-/// Gemma 4 E4B among the models of LM Studio, which keeps them as maker/model/file.
-/// A file under `least` bytes is still on its way, or squeezed too hard to translate well.
-fn lm_studio(home: &Path, least: u64) -> Option<PathBuf> {
+/// The folder with models that are already on this computer: the one chosen in Settings, or LM Studio's.
+pub fn folder(data: &Path) -> Option<PathBuf> {
+    let chosen = crate::settings::Settings::load(data).models;
+    chosen.or_else(|| lm_studio(&std::env::home_dir()?.join(".lmstudio")))
+}
+
+/// Where LM Studio keeps its models, when it is on this computer.
+fn lm_studio(home: &Path) -> Option<PathBuf> {
     let settings = std::fs::read(home.join("settings.json")).ok();
     let settings: Option<serde_json::Value> = settings.and_then(|s| serde_json::from_slice(&s).ok());
     let folder = settings.as_ref().and_then(|s| s["downloadsFolder"].as_str()).map_or_else(|| home.join("models"), PathBuf::from);
-    let inside = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path());
-    let fits = |p: &PathBuf| {
+    folder.is_dir().then_some(folder)
+}
+
+/// The model files in a folder and up to three folders deep, as LM Studio keeps them: maker/model/file. The
+/// window asks at every drawing, so what was seen counts for a moment.
+fn seen(folder: &Path) -> Vec<(PathBuf, u64)> {
+    type Seen = (PathBuf, Instant, Vec<(PathBuf, u64)>);
+    static LAST: Mutex<Option<Seen>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((dir, when, all)) = &*last
+        && dir == folder
+        && when.elapsed() < Duration::from_secs(3)
+    {
+        return all.clone();
+    }
+    let (mut all, mut dirs, mut looked) = (vec![], vec![(folder.to_path_buf(), 0)], 0);
+    while let Some((dir, deep)) = dirs.pop() {
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            looked += 1;
+            // Someone may have chosen a whole disk.
+            if looked > 20_000 {
+                break;
+            }
+            let p = f.path();
+            let kind = p.extension().unwrap_or_default().to_ascii_lowercase();
+            if kind == "gguf" || kind == "onnx" {
+                all.extend(p.metadata().ok().filter(|m| m.is_file()).map(|m| (p, m.len())));
+            } else if deep < 3 && f.file_type().is_ok_and(|t| !t.is_file()) {
+                dirs.push((p, deep + 1));
+            }
+        }
+    }
+    all.sort();
+    *last = Some((folder.into(), Instant::now(), all.clone()));
+    all
+}
+
+/// Gemma 4 E4B among other models. A file under `least` bytes is still on its way, or squeezed too hard
+/// to translate well.
+fn gemma(all: &[(PathBuf, u64)], least: u64) -> Option<PathBuf> {
+    let fits = |(p, n): &&(PathBuf, u64)| {
         let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        name.starts_with("gemma-4-e4b-it") && name.ends_with(".gguf") && p.metadata().is_ok_and(|m| m.len() >= least)
+        name.starts_with("gemma-4-e4b-it") && name.ends_with(".gguf") && *n >= least
     };
-    inside(folder).flat_map(inside).flat_map(inside).filter(fits).min()
+    all.iter().find(fits).map(|f| f.0.clone())
 }
 
 /// The model that tells speakers apart, when it is there.
@@ -118,39 +175,56 @@ impl Part {
     }
 
     /// The file appears only when it is complete and right.
-    fn get(&self, data: &Path, mut on: impl FnMut(u64) -> bool) -> Result<(), String> {
-        let path = data.join("models").join(self.path);
-        let part = path.with_extension("part");
-        let done = (|| {
-            std::fs::create_dir_all(path.parent().unwrap_or(data)).map_err(|e| e.to_string())?;
-            let mut answer = ureq::get(self.url).call().map_err(|e| e.to_string())?;
-            let mut from = answer.body_mut().as_reader();
-            let mut to = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-            let (mut sum, mut buf, mut n) = (Sha256::new(), vec![0; 1 << 16], 0);
-            loop {
-                let got = from.read(&mut buf).map_err(|e| e.to_string())?;
-                if got == 0 {
-                    break;
-                }
-                sum.update(&buf[..got]);
-                to.write_all(&buf[..got]).map_err(|e| e.to_string())?;
-                n += got as u64;
-                if n > self.bytes || !on(n) {
-                    return Err("the download was stopped".into());
-                }
+    fn get(&self, data: &Path, on: impl FnMut(u64) -> bool) -> Result<(), String> {
+        fetch(self.url, self.bytes, self.sha256, &data.join("models").join(self.path), on)
+    }
+}
+
+/// Downloads a file, which appears only when it is complete and right.
+pub fn fetch(url: &str, bytes: u64, sha256: &str, path: &Path, mut on: impl FnMut(u64) -> bool) -> Result<(), String> {
+    let part = path.with_extension("part");
+    let done = (|| {
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| e.to_string())?;
+        let mut answer = ureq::get(url).call().map_err(|e| offline(&e))?;
+        let mut from = answer.body_mut().as_reader();
+        let mut to = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        let (mut sum, mut buf, mut n) = (Sha256::new(), vec![0; 1 << 16], 0);
+        loop {
+            let got = from.read(&mut buf).map_err(|e| format!("the connection broke. Try again. ({e})"))?;
+            if got == 0 {
+                break;
             }
-            let sum: String = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            if sum != self.sha256 {
-                return Err("the download is damaged. Try again.".into());
+            sum.update(&buf[..got]);
+            to.write_all(&buf[..got]).map_err(|e| e.to_string())?;
+            n += got as u64;
+            if !on(n) {
+                return Err("the download was stopped".into());
             }
-            to.sync_all().map_err(|e| e.to_string())?;
-            drop(to);
-            std::fs::rename(&part, &path).map_err(|e| e.to_string())
-        })();
-        if done.is_err() {
-            let _ = std::fs::remove_file(part);
+            if n > bytes {
+                break;
+            }
         }
-        done
+        let sum: String = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if n != bytes || sum != sha256 {
+            return Err("the download is damaged. Try again.".into());
+        }
+        to.sync_all().map_err(|e| e.to_string())?;
+        drop(to);
+        std::fs::rename(&part, path).map_err(|e| e.to_string())
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(part);
+    }
+    done
+}
+
+/// Why a server could not be asked, for people.
+pub fn offline(e: &ureq::Error) -> String {
+    match e {
+        ureq::Error::StatusCode(n) => {
+            format!("the server answered with error {n}. Try again later.")
+        }
+        e => format!("the server cannot be reached. Is this computer online? ({e})"),
     }
 }
 
@@ -201,18 +275,28 @@ mod tests {
             std::fs::write(&p, bytes).unwrap();
             p
         };
-        assert_eq!(lm_studio(&home, 5), None);
+        let find = || gemma(&seen(&lm_studio(&home)?), 5);
+        assert_eq!(find(), None);
         write("models/maker/gemma/mmproj-gemma-4-E4B-it.gguf", b"pictures");
         write("models/maker/gemma/gemma-4-E4B-it-Q2.gguf", b"tiny");
         write("models/maker/other/gemma-3-4b-it.gguf", b"another");
-        assert_eq!(lm_studio(&home, 5), None);
+        assert_eq!(find(), None);
         let own = write("models/maker/gemma/gemma-4-E4B-it-Q4_K_M.gguf", b"enough");
-        assert_eq!(lm_studio(&home, 5), Some(own));
+        // What was seen a moment ago still counts, and a moment later it is looked at again.
+        let wait = || {
+            (0..60).find_map(|_| {
+                find().or_else(|| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    None
+                })
+            })
+        };
+        assert_eq!(wait(), Some(own));
         // The models were moved to another folder.
         let moved = write("elsewhere/maker/gemma/gemma-4-e4b-it-q8_0.gguf", b"enough");
         let folder = serde_json::json!({ "downloadsFolder": home.join("elsewhere") });
         write("settings.json", folder.to_string().as_bytes());
-        assert_eq!(lm_studio(&home, 5), Some(moved));
+        assert_eq!(find(), Some(moved));
         std::fs::remove_dir_all(home).unwrap();
     }
 

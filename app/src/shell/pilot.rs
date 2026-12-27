@@ -29,6 +29,7 @@ impl Shell {
                     "dub": app.dub.read(cx).pilot_state(),
                     "new_voice": app.new_voice.as_ref().map(|f| json!({ "agreed": f.0.read(cx).agreed, "trouble": f.0.read(cx).trouble.as_ref().map(|t| t.as_str()) })),
                     "fetching": app.fetches.iter().map(|f| f.part).collect::<Vec<_>>(),
+                    "system": app.pilot_system(),
                     "notice": app.notice.as_ref().map(|n| n.0.as_str()),
                     "editor": editor(app, cx, Editor::pilot_state).ok(),
                 })
@@ -54,6 +55,10 @@ impl Shell {
             })
             .command("import", "Bring in an audio or video file, without the system's dialog, to edit or to dub: {path, dub}", |app, args, window, cx| {
                 app.bring_in(vec![path(args)?], args["dub"].as_bool().unwrap_or(false), window, cx);
+                Ok(json!({}))
+            })
+            .command("models-folder", "Use the models in a folder, without the system's dialog; no path for LM Studio's: {path}", |app, args, _, cx| {
+                app.use_models(path(args).ok(), cx);
                 Ok(json!({}))
             })
             .command("export", "Write the selection or everything, as its ending says (mp3, wav, txt, srt, vtt): {path}", |app, args, _, cx| {

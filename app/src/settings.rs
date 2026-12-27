@@ -13,6 +13,8 @@ pub struct Settings {
     pub names: String,
     /// What to record.
     pub from: crate::recording::From,
+    /// The folder with models that other apps downloaded. Nothing: LM Studio's.
+    pub models: Option<PathBuf>,
 }
 
 impl Settings {

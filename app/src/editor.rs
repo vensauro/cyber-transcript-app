@@ -899,7 +899,7 @@ impl Editor {
 
     fn copy_file(&mut self, cx: &mut Context<Self>) {
         self.exporting = false;
-        let dir = std::env::temp_dir().join("Cyber Transcript");
+        let dir = std::env::temp_dir().join(crate::remove::COPIES);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             return self.notice(format!("Could not copy: {e}"), cx);
         }

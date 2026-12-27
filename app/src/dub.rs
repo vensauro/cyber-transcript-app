@@ -313,7 +313,7 @@ impl DubView {
         if ids.is_empty() {
             return;
         }
-        if Model::Writer.files(&self.data).is_none() {
+        if Model::Writer.files(&self.data).is_none() || crate::engine::server(&self.data).is_err() {
             return cx.emit(DubEvent::Models);
         }
         let (Some(mut work), Some(stop)) = (self.work(ids.clone()), self.start(Kind::Translating, ids, cx)) else { return };
