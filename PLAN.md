@@ -85,7 +85,11 @@ Not measured yet: how close the clone sounds to the person, which needs a human 
 
 ### Phase 2, on Windows
 
-- **Still open:** the 1-hour recording in real time. It is running, and its result decides whether this phase is done.
+- **A 1-hour meeting, recorded in real time, lost nothing.** Two sound files stood in for the microphone and the
+  computer. All 3,600 seconds of both tracks are in the recording, in place to within 0.2 ms from first to last.
+- Its transcript was ready 3 minutes after Stop: 10,003 words. Against transcribing the source files directly, the
+  microphone's 1,350 words are identical and the other side differs in 93 of 8,646 (1%), with no part missing.
+- While recording with live text on both tracks, the app used 72% of one processor core and at most 206 MB of memory.
 - Both devices are recorded by the time each block was captured, so silence, gaps and clocks that run unequally fast
   (tested up to 0.03%) do not shift one side against the other. A 20-second recording from the real microphone and
   sound card put a test tone where it was played.
