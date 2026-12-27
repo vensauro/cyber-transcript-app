@@ -1,0 +1,247 @@
+# Cyber Transcript: rewrite plan
+
+Written 2026-12-26. One native app to record, transcribe, edit, clone and dub. Local by default, one executable.
+
+## Decisions
+
+- **Platforms:** Windows first, Linux second. Every phase is built and checked on Windows. Shared code stays portable, and
+  Linux gets its own build check before each phase closes.
+- **Licence:** the app is AGPL-3.0. GPL-3.0, AGPL-3.0 and non-commercial parts are all accepted.
+
+| Part | Choice | Why |
+|---|---|---|
+| UI | GPUI through `gpui-kit` 1.1 | Rust, GPU-drawn, no webview. Hushpen, our design reference, is built with it (0.7.0). Qt is the fallback (see Phase 0). |
+| Speech to text | tinyasr | Rust library with no dependencies, live and file modes, word timestamps, punctuation. |
+| Voice cloning and dubbing | OmniVoice through `omnivoice.cpp` | Closest voice match of the models compared, and it can generate speech at an exact length. |
+| GPU backend | Vulkan, statically linked | Works on NVIDIA, AMD and Intel without shipping CUDA DLLs (about 1 GB in the old `bin/`). |
+| AI enhancement and translation | Small local model through llama.cpp, about 4B | Same ggml runtime as OmniVoice. Optional cloud provider later. |
+| Speaker labels | Nemotron 3 Diarization | Already used in the old app, about 100 MB. |
+
+### What "one binary" means here
+
+- The executable contains the UI, all engines, and the English/Spanish/Italian/Portuguese speech model
+  (32 MB compressed) with voice detection and language detection (6 MB). Transcription works offline on first launch.
+- OmniVoice (about 945 MB at Q8), the AI model (about 3 GB) and speaker labels download on first use,
+  into one folder with a delete button.
+- `yt-dlp` stays an optional external tool, only for YouTube import. It needs frequent updates.
+
+## Measured on this PC
+
+tinyasr, Ryzen 5 5600X, 4 threads, CPU only, on existing recordings (up to 180 s each):
+
+| Recording | Language detected | File mode | Live mode CPU time | First word shown after |
+|---|---|---|---|---|
+| Meeting, Portuguese | pt (96%) | 65x realtime | 19% of realtime | 0.4 s |
+| YouTube, English | en (97%) | 52x realtime | 17% | 0.9 s |
+| WhatsApp 1, Portuguese | pt (95%) | 73x realtime | 22% | 0.6 s |
+| WhatsApp 2, Portuguese | pt (95%) | 48x realtime | 24% | 0.4 s |
+
+- Model load: 160 ms. Test executable: 1.6 MB, models separate.
+- Live mode was fed from files in 100 ms blocks (first 60 s), not from a microphone. "First word" is audio time
+  and excludes up to about 0.2 s of processing.
+- Accuracy was judged by reading, not scored. The text was good, with some errors ("progético" for "projétil").
+- Published Portuguese word error rate: 6.5% (FLEURS), 9.1% (Common Voice 17).
+
+### Phase 0, on Windows (RTX 5060 Ti, 60 Hz screen)
+
+GPUI waveform, 1-hour 48 kHz stereo WAV (691 MB), 12 s of continuous zooming and scrolling:
+
+- 60.0 fps, slowest frame 17.8 ms, no dropped frames. Drawing the waveform takes 0.14 ms (worst 0.43 ms).
+- Opens in 78 ms, with the file already in the system cache. 99 MB of private memory at peak.
+
+OmniVoice Q8 with Vulkan, compiled into the app, cloning a 9.8 s Portuguese sample:
+
+| Setting | Speech made | Time | Speed |
+|---|---|---|---|
+| 32 steps (best) | 13.4 s | 3.55 s | 3.8x realtime |
+| 12 steps (fast) | 13.4 s | 1.34 s | 9.9x realtime |
+| 16 steps, length fixed at 5 s | exactly 5.000 s | 0.95 s | 5.3x realtime |
+
+- The very first run after installing took 19.8 s, while the driver compiled its GPU programs. The app should do this
+  once in the background.
+- Model load 1.1 s, graphics memory about 1.3 GB.
+- tinyasr heard every word right in the 32 and 12 step clips. In the 5 s clip, squeezed to well under half the natural
+  length, it heard 3 words wrong. Dubbing must limit how much a line is squeezed.
+- The app is one 63 MB executable. Run alone from an empty folder, it needs only Windows and the graphics driver.
+
+Not measured yet: how close the clone sounds to the person, which needs a human ear, and other models side by side.
+
+### Phase 1, on Windows
+
+- The same 1-hour file in the real editor: 60.0 fps, slowest frame 18.1 ms, waveform 0.17 ms, opens in 73 ms.
+- Checked in the window: import (MP4, WAV, WhatsApp Opus), live transcript, cut, undo, copy and paste, split, MP3 and SRT
+  export, search, delete, and reopening with the edits kept. A 17:33 recording, cut by 4:39 and
+  then 3:25, exports as 9:29.
+- Release build: one 112 MB executable, needing only Windows and the graphics driver. It transcribes 17:33 in 27 s (39x
+  realtime, with another build running).
+- Linux (Ubuntu 24.04, without Vulkan): builds to one 79 MB executable that needs only common system libraries, and
+  all 31 tests pass. The window itself was not opened there.
+- **Cutting single words is still rough.** The recogniser gives word times to within a few tenths of a second. After
+  cutting one word, tinyasr heard the two words on each side unchanged in 42 of 149 cuts (37 before edges next to pauses
+  were moved to where the sound starts and ends). It is a strict test, and a machine hearing a word differently is not
+  always a bad cut. Guessing edges inside unbroken speech from loudness made it worse, so that is not done.
+  The next step would be a forced aligner. Until then, phrases that end at a
+  pause should cut better (not measured), and the waveform is there for fine work.
+
+### Phase 2, on Windows
+
+- **Still open:** the 1-hour recording in real time. It is running, and its result decides whether this phase is done.
+- Both devices are recorded by the time each block was captured, so silence, gaps and clocks that run unequally fast
+  (tested up to 0.03%) do not shift one side against the other. A 20-second recording from the real microphone and
+  sound card put a test tone where it was played.
+- Killing the app during a recording loses at most about the last second. The next start brought it back and transcribed
+  it. Closing the window while recording saves it too.
+- Live text: first words after about 6 s when the language is found automatically, then sentences settle 2.4 s after they
+  are spoken (median, two people talking at once).
+- Speaker labels: Nemotron 3 Diarization runs in pure Rust (`rten`), 50x realtime. With three known voices taking turns,
+  837 of 865 words (97%) got the right person. The hard cases, many people or similar voices, are not measured.
+- Echo canceller: takes 20 to 25 dB off after about 15 s of the other side talking, and leaves a microphone without echo
+  untouched. With a loud echo, a short word said at the same time as the other side can still be lost.
+- The speaker model (103 MB) is downloaded from the Models page and checked by its SHA-256. The rest is inside the app.
+- Size: a two-track recording takes 690 MB an hour (48 kHz WAV). It stops by itself after about 6 hours, the limit of WAV.
+- Release build: one 122 MB executable, needing only Windows and the graphics driver.
+- Linux (Ubuntu, without Vulkan): builds to one 90 MB executable, and all 41 tests run there pass. Neither the window nor
+  recording was tried there.
+- Not tested: changing the default device or unplugging it during a recording, and a real call with real people.
+
+## Cloning model comparison
+
+| Model | Portuguese voice similarity | Portuguese word errors | Weights licence | Verdict |
+|---|---|---|---|---|
+| **OmniVoice** (612M) | **0.866** | 1.83% | Non-commercial | Default. Exact length control, C API, already used by the bot. |
+| VoxCPM2 (2B) | 0.842 | 1.71% | Apache 2.0 | Heavier. The option if this ever becomes commercial. |
+| Qwen3-TTS 1.7B | 0.805 | 1.53% | Apache 2.0 | Clearest speech, weaker match to the voice. |
+| Pocket TTS (100M) | not found | not found | CC BY 4.0 | Much lighter, runs on CPU. Candidate for a "fast" mode. |
+
+Scores come from one third-party paper (arXiv 2608.11650), read through a search summary. Treat them as indicative.
+
+## Screens
+
+The design reference is **Hushpen** (https://hushpen.mandalsuraj.com), not the old GPUI app. The sidebar has four areas,
+plus Models and Settings:
+
+1. **Record**: microphone, system audio, or both, with live text.
+2. **Editor**: the main screen, described below.
+3. **Voices**: saved voices, cloning, text to speech, dubbing.
+4. **Library**: search every transcript. Imports the existing recordings without modifying them.
+
+### Design: follow Hushpen
+
+Hushpen is a native Rust app on `gpui-kit`, so this look is known to work in our framework. Values below come from its
+published theme and site.
+
+**Window**
+- Sidebar 232 px with icon and label rows (28 px high), a 52 px toolbar with the view title, content on the right.
+- Segmented control in the toolbar to switch modes inside a view, such as Text to speech / Clone / Dub in Voices.
+- Settings and details are grouped rows: label and hint on the left, value or control on the right, thin separators.
+- Default size 940 x 600. The Editor opens larger, with a collapsible sidebar, because a waveform needs width.
+
+**Style**
+
+| Token | Light | Dark |
+|---|---|---|
+| Content | `#F5F5F5` | `#1E1E1E` |
+| Sidebar | `#E8E8EA` | `#2B2B2D` |
+| Accent | `#007AFF` | `#0A84FF` |
+| Success / warning / error | `#34C759` / `#FF9500` / `#FF3B30` | `#30D158` / `#FF9F0A` / `#FF453A` |
+| Text, primary / secondary | black 85% / 50% | white 85% / 55% |
+
+- Follows the system light or dark setting. Font: Inter, 13 px body, 11 px hints, 13 px semibold headings.
+- Corners: 5 px buttons, 8 px groups, 10 px window. Flat and quiet: colour only for actions, status and audio.
+- Waveform: rounded bars in Hushpen's warm amber (`#DC9427`), with the accent colour for the selection.
+
+**Pieces to bring over as ideas**
+- **Flow bar:** a small floating dark pill with cancel, live level and confirm, shown while recording a meeting.
+- **Live text:** settled words in full colour, words still changing in grey. tinyasr reports exactly this split.
+- **Heard / Result cards:** the original above the corrected text, for AI enhancement.
+- **Drop zone and queue:** files with progress, Copy, Export, Retry and Cancel, for transcription and dubbing.
+
+Hushpen has no waveform editor, so the Editor is our own design in the same style. Hushpen's AGPL-3.0 code may be
+reused, keeping its copyright notices. Its name, logo and artwork are not used.
+
+### Editor
+
+The old Tauri editor had one region and a CROP button. The new one:
+
+- Zoomable waveform, from the whole file down to single samples, with a minimap.
+- Transcript under the waveform, linked both ways: click a word to jump, select words to select audio.
+- **Delete text to cut the audio.** Copy, cut, paste, split, trim, fade, volume, undo and redo.
+- Silences and speaker changes marked, with one-click "remove silences" and "remove filler words".
+- Loop the selection, playback speed, snap cuts to silence so they do not click.
+- Send a selection to: export, new voice, dub, or clipboard as an audio file or text.
+- Non-destructive: the original file never changes. Edits are a list of clips.
+- Keyboard: Space play, S split, Del delete, Ctrl+C/X/V, Ctrl+Z, I/O set in and out, Ctrl+wheel zoom.
+
+### Meetings
+
+- Microphone and system audio are saved as **separate tracks**, so "me" and "them" are known without a model.
+  Speaker labels then only separate the people on the other side.
+- Written to disk continuously, so a crash does not lose a meeting.
+- Without headphones the microphone also hears the speakers. An echo canceller learns that sound and takes it out before
+  transcribing, and words that still appear on both sides at once are dropped from the microphone's.
+- The live text is for reading along. When the recording stops, it is transcribed again from the file, more carefully.
+
+### AI enhancement
+
+- Fix misheard words, punctuation and names from a personal glossary; summary, decisions and action items.
+- Changes appear as a diff to accept or reject. The original transcript and word timings are kept.
+- The glossary also feeds tinyasr directly, which accepts context phrases, so names are right the first time.
+
+### Dubbing
+
+1. Transcribe and split into sentences with timings and speakers.
+2. Translate, asking for a length that fits each slot. Every line stays editable.
+3. Clone each speaker from their own clean segments.
+4. Generate each line at the exact slot length (`T_override` with `postproc = false`).
+5. Place lines on a dub track in the editor, regenerate any single line, then export audio or video.
+
+## Discord bot (lobao-falador)
+
+The Python bot calls a patched `omnivoice.cpp` server at `POST 127.0.0.1:8080/v1/audio/speech`.
+
+- Add a headless Linux mode: `cyber-transcript serve --port 8080`, accepting the same request, including `steps`,
+  `ref_wav_path` and `ref_txt_path`, plus `/health`. The bot then needs no changes to `bot.py`, only to `start_bot.sh`.
+- This removes the patch and the separate server build.
+- Share voices: the app reads and writes the bot's `voices/name.wav` + `name.txt` format.
+- Later: transcribing voice channels. Discord calls are now end-to-end encrypted, so receiving audio needs its own test.
+
+## Code layout
+
+```
+app/
+  crates/
+    core/     project format, clip list, undo, library (no UI, fully testable)
+    audio/    capture, playback, decode, resample, waveform peaks
+    speech/   tinyasr, language detection, speaker labels
+    voice/    omnivoice.cpp bindings, voices, dubbing
+    llm/      llama.cpp bindings, enhancement, translation
+    ui/       GPUI
+  src/main.rs window by default, `serve` for headless
+```
+
+- OmniVoice and llama.cpp must share **one** copy of ggml, or static linking will clash. `omnivoice.cpp` supports this
+  with `GGML_SOURCE_DIR`.
+- Audio capture code from the old GPUI app is worth reusing. The Whisper code is not.
+
+## Phases
+
+| Phase | Result | Done when |
+|---|---|---|
+| **0. Prove the risks** | Waveform prototype in GPUI, inside a Hushpen-style window; static Vulkan OmniVoice build | A 1-hour file scrolls and zooms at 60 fps; one exe clones a voice with no extra DLLs |
+| **1. Editor and transcription** | Import, transcribe, edit by text or waveform, export, library | A recording can be cut and exported without leaving the app |
+| **2. Live and meetings** | Live text, two-track recording, speaker labels | A real 1-hour meeting is recorded and transcribed without loss |
+| **3. Voices** | Create a voice from a selection, text to speech | A voice made from a selection speaks new text |
+| **4. Dubbing** | Translate, clone, fit timing, export | A short English video is dubbed into Portuguese in sync |
+| **5. AI enhancement** | Correction diff, glossary, summaries | Meeting notes are generated fully offline |
+| **6. Bot server** | Linux headless mode | The bot runs against it unmodified |
+
+**Qt decision:** GPUI stays. It met the Phase 0 target with almost all of each frame to spare.
+
+## Risks
+
+- **Licences.** Accepted: if the app is distributed, its source must be published, and it cannot be sold while it uses
+  OmniVoice weights.
+- **tinyasr is new.** Version 0.1.0. Pin a commit and keep a copy.
+- **One language per recording.** Mixed Portuguese and English will transcribe worse. Mitigation: detect per segment.
+- **Vulkan speed.** Settled in Phase 0: 3.8x realtime at best quality. Building needs the Vulkan SDK (1.4.370 installed).
+- **Cloning needs consent.** Voices should come only from people who agreed.

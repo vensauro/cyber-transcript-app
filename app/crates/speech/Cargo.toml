@@ -1,0 +1,11 @@
+[package]
+name = "ct-speech"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tinyasr = { path = "../../vendor/tinyasr" }
+flate2 = "1"
+rten = { version = "0.28", features = ["mmap"] }
+rten-tensor = "0.28"

@@ -1,0 +1,13 @@
+[package]
+name = "ct-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+links = "omnivoice"
+
+[features]
+# Off: runs on the processor only, for a computer without a graphics card.
+vulkan = []
+
+[build-dependencies]
+cmake = "0.1"

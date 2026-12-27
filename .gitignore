@@ -1,0 +1,18 @@
+# Builds
+target/
+
+# Sounds, recordings and downloaded models
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.gguf
+*.safetensors
+/samples/
+
+# Logs and editors
+*.log
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
