@@ -231,8 +231,8 @@ Not measured yet: how close the clone sounds to the person, which needs a human 
 ### Phase 6, on Linux (WSL, RTX 5060 Ti)
 
 - **The bot's own code speaks through the new server, unchanged.** Its `process_tts` was run from a copy of `bot.py` with a
-  pretend Discord around it, started and stopped by its scripts. Only `start_bot.sh` changes, by a few lines. **The real
-  bot, connected to Discord, was not tried, and nothing in its folder was changed.**
+  pretend Discord around it, started and stopped by its scripts. Only `start_bot.sh` changes, by a few lines. **Then
+  the real bot used it on Discord:** it spoke twice in a voice channel, with a cloned voice, and the user approved it.
 - **It is a separate small program**, `cyber-voice-server`, by the user's decision: the app stays only an app, and both
   share the code that reads voices and speaks. It has no window code.
 - **CUDA instead of Vulkan.** The bot runs in WSL, where Vulkan does not reach the NVIDIA card. CUDA 13.3 was already
@@ -262,7 +262,7 @@ Not measured yet: how close the clone sounds to the person, which needs a human 
   `kill` stop it within 0.8 s, also while it speaks, and who waits is told. On the processor alone, one step can take 5 s.
 - All 73 tests pass on Windows and on Linux, and one more needs the voice model. A test that records in real time failed once
   on Windows while two builds kept the processor at 100%, and passed 6 of 6 times after.
-- Not tested: a connection from another computer, hours of use, and other NVIDIA cards.
+- Not tested: two Discord servers asking at once on the real bot, a connection from another computer, hours of use, and other NVIDIA cards.
 
 ## Cloning model comparison
 
