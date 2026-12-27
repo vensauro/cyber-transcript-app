@@ -277,7 +277,7 @@ mod tests {
     use ct_core::{Clip, Timeline};
 
     fn shared(speed: f32, range: Range<u64>, again: bool) -> Shared {
-        let p = std::env::temp_dir().join(format!("ct-play-{}-{speed}-{again}.wav", std::process::id()));
+        let p = std::env::temp_dir().join(format!("ct-play-{}-{speed}-{}-{again}.wav", std::process::id(), range.end));
         let tone: Vec<f32> = (0..48_000).map(|i| 0.5 * (i as f32 * std::f32::consts::TAU * 200.0 / 48_000.0).sin()).collect();
         write_wav(&p, &tone, 48_000).unwrap();
         let mix = Mix { wav: Arc::new(Wav::open(&p).unwrap()), timeline: Arc::new(Timeline::new(vec![Clip::new(0, 48_000)])), tracks: false };

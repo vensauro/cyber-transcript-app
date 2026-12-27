@@ -25,6 +25,9 @@ impl Shell {
                     "importing": app.importing.iter().map(|i| i.1.as_str()).collect::<Vec<_>>(),
                     "transcribing": app.listens.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
                     "opening": app.opening_name.as_ref().map(|n| n.as_str()),
+                    "voices": app.voices.read(cx).pilot_state(),
+                    "new_voice": app.new_voice.as_ref().map(|f| json!({ "agreed": f.0.read(cx).agreed, "trouble": f.0.read(cx).trouble.as_ref().map(|t| t.as_str()) })),
+                    "fetching": app.fetches.iter().map(|f| f.part).collect::<Vec<_>>(),
                     "notice": app.notice.as_ref().map(|n| n.0.as_str()),
                     "editor": editor(app, cx, Editor::pilot_state).ok(),
                 })
@@ -33,6 +36,15 @@ impl Shell {
             .field("names", |app, _| (app.area == Area::Settings).then(|| app.names.clone()))
             .field("correction", |app, cx| editor(app, cx, Editor::pilot_correction).ok()?)
             .field("speaker", |app, cx| editor(app, cx, Editor::pilot_speaker).ok()?)
+            .field("say", |app, cx| (app.area == Area::Voices).then(|| app.voices.read(cx).say.clone()))
+            .field("rename", |app, cx| app.voices.read(cx).naming.as_ref().map(|n| n.1.clone()))
+            .field("voice-name", |app, cx| app.new_voice.as_ref().map(|f| f.0.read(cx).name.clone()))
+            .field("voice-text", |app, cx| app.new_voice.as_ref().map(|f| f.0.read(cx).text.clone()))
+            .command("export-speech", "Write speech made with a voice, as its ending says (mp3, wav): {id, path}", |app, args, _, cx| {
+                let (path, id) = (path(args)?, args["id"].as_u64().ok_or("`id` is missing")?);
+                app.voices.update(cx, |v, cx| v.write(id, path, cx));
+                Ok(json!({}))
+            })
             .command("import", "Bring in an audio or video file, without the system's dialog: {path}", |app, args, window, cx| {
                 app.bring_in(vec![path(args)?], window, cx);
                 Ok(json!({}))

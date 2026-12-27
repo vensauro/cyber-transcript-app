@@ -54,7 +54,7 @@ extern "C" {
 // There is no separate semver triple. The runtime build identity is the
 // git short hash + commit date string returned by ov_version(); for
 // binding compat checks, OV_ABI_VERSION is the only number that matters.
-#define OV_ABI_VERSION 4
+#define OV_ABI_VERSION 5
 
 // Returns a static string of the form "<git-hash> (<date>)" identifying
 // the exact commit this binary was built from. Safe to call from any
@@ -131,8 +131,8 @@ OV_API struct ov_context * ov_init(const struct ov_init_params * params);
 OV_API void ov_free(struct ov_context * ov);
 
 // Cooperative cancellation callback. Returns true to request the
-// synthesis to abort. Polled between chunks of long-form output, so the
-// cancel granularity is roughly chunk_duration_sec.
+// synthesis to abort. Polled before every MaskGIT step (Cyber Transcript; the
+// original polls only between chunks of long-form output).
 typedef bool (*ov_cancel_cb)(void * user_data);
 
 // Streaming output callback. When set on ov_tts_params, the synth pipeline
@@ -252,6 +252,10 @@ struct ov_tts_params {
     // either way. Tail field: kept last for ABI growth, read only when
     // abi_version >= 3. The streaming path always post filters.
     bool postproc;
+
+    // Cyber Transcript: when not NULL, the part done (0 to 1) is written here
+    // before each poll of cancel. Read only when abi_version >= 5.
+    float * part;
 };
 
 // Initialise to the standard defaults. Strings NULL, T_override 0,

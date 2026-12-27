@@ -729,6 +729,12 @@ struct tts_cancel {
     bool (*cb)(void * ud);
     void * ud;
     bool   triggered;
+
+    // Cyber Transcript: where to write the part done, and which stretch of the
+    // whole the chunk being generated is.
+    float * part  = nullptr;
+    float   from  = 0.0f;
+    float   share = 1.0f;
 };
 
 static bool tts_should_cancel(tts_cancel * cc) {
@@ -743,6 +749,15 @@ static bool tts_should_cancel(tts_cancel * cc) {
         return true;
     }
     return false;
+}
+
+// Cyber Transcript: polled before every MaskGIT step.
+static bool tts_step(void * ud, float part) {
+    tts_cancel * cc = (tts_cancel *) ud;
+    if (cc->part) {
+        *cc->part = cc->from + cc->share * part;
+    }
+    return tts_should_cancel(cc);
 }
 
 // Single-shot synthesis: pipeline_tts_generate followed by
@@ -916,6 +931,8 @@ static std::vector<float> tts_synthesize_long_internal(PipelineTTS *         pt,
                 ov_log(OV_LOG_INFO, "[TTS-Long] Cancelled at chunk %zu/%zu", i, chunks.size());
                 return {};
             }
+            cc->from  = (float) i / (float) chunks.size();
+            cc->share = 1.0f / (float) chunks.size();
             const std::string & ct = chunks[i];
 
             // Chunk 0 in pure auto-voice runs without any reference. Every
@@ -1433,6 +1450,11 @@ ov_status pipeline_tts_synthesize(PipelineTTS *         pt,
     // disables polling; triggered starts at false and flips on the first
     // poll that returns true.
     tts_cancel cc = { params->cancel, params->cancel_user_data, false };
+    if (params->abi_version >= 5) {
+        cc.part = params->part;
+    }
+    mg_cfg.stop    = tts_step;
+    mg_cfg.stop_ud = &cc;
 
     // Encode the optional raw reference once, before any synthesis. has_raw
     // false leaves the struct empty with ref_rms_for_postproc=-1, routing the

@@ -108,6 +108,33 @@ Not measured yet: how close the clone sounds to the person, which needs a human 
   recording was tried there.
 - Not tested: changing the default device or unplugging it during a recording, and a real call with real people.
 
+### Phase 3, on Windows
+
+- **A voice made from a selection speaks new text.** Checked in the real window: 8.6 seconds were selected in the editor,
+  the voice was named and its text corrected, and it then said a sentence that was never recorded.
+- The person whose voice it is listened to the clone and finds it close. That is one voice and one listener. The clips are
+  in `samples/phase3`, which is not in git.
+- tinyasr heard every word right in the 6 clips it was given, the longest 72 s. All were Portuguese, in one voice.
+- Those 72 s took 26 s to make, loading the model included. The window kept answering within 27 ms, and Cancel took
+  0.8 s.
+- The model leaves graphics memory after 2 minutes without work. Closing the window while it loads or speaks ends the
+  app cleanly, within 1.6 s in the four moments tried.
+- A voice needs 3 to 30 seconds of one speaker with a finished transcript, and a tick that it is your own voice or that
+  the person agreed. The app cannot check that this is true.
+- Voices are kept in the bot's `name.wav` + `name.txt` format. The bot itself has not read one yet.
+- Speech can be played, saved as MP3 or WAV, opened in the editor, or deleted. Saving was tested without the system's
+  Save dialog.
+- The OmniVoice model (two files, 945 MB) is on the Models page and checked by its SHA-256. Downloading was tested with
+  small files from a local server, and the real addresses answer with the right sizes. **The real download was not run.**
+- `omnivoice.cpp` has a small change of ours: it can stop, and tells its progress, at every step instead of only between
+  long pieces. Look for "Cyber Transcript" in `app/vendor/omnivoice.cpp/src` when updating it.
+- Fixed on the way: Play failed on a recording just imported (2 of 2 tries, now 0 of 8). Most likely, asking Windows for
+  a device's name left a shared thread in a state in which sound could not be opened.
+- Release build: one 123 MB executable, needing only Windows and the graphics driver. It was run alone from an empty
+  folder and spoke there. All 48 tests pass, and one more that needs the model passes when it is asked for.
+- Linux (Ubuntu, without Vulkan): builds to one 91 MB executable, and the same 48 tests pass, after correcting two older
+  player tests that shared one file and failed now and then. Neither the window nor speech was tried there.
+
 ## Cloning model comparison
 
 | Model | Portuguese voice similarity | Portuguese word errors | Weights licence | Verdict |

@@ -24,6 +24,8 @@ pub struct Speech<'a> {
     pub steps: u32,
     /// Exact length to fill, for dubbing. `None` lets the model choose.
     pub seconds: Option<f32>,
+    /// Another number says the same text a little differently.
+    pub seed: u64,
 }
 
 pub struct Engine(*mut c_void);
@@ -45,6 +47,18 @@ unsafe extern "C" fn quiet(level: c_int, msg: *const c_char, _: *mut c_void) {
         // SAFETY: the library passes a valid string.
         eprintln!("omnivoice: {}", unsafe { CStr::from_ptr(msg) }.to_string_lossy());
     }
+}
+
+/// What the library tells and asks while it works.
+struct Work<'a> {
+    part: f32,
+    on: &'a mut dyn FnMut(f32) -> bool,
+}
+
+unsafe extern "C" fn stop(work: *mut c_void) -> bool {
+    // SAFETY: the `Work` given to the call that polls this, on the same thread.
+    let w = unsafe { &mut *work.cast::<Work>() };
+    !(w.on)(w.part)
 }
 
 /// Whether the Vulkan loader is installed. The executable loads it late, and the first call would
@@ -85,11 +99,14 @@ impl Engine {
         if handle.is_null() { Err(last_error()) } else { Ok(Engine(handle)) }
     }
 
-    /// Speaks in the given voice. Returns mono audio at [`RATE`].
-    pub fn speak(&mut self, voice: &Voice, s: &Speech) -> Result<Vec<f32>, String> {
+    /// Speaks in the given voice. Returns mono audio at [`RATE`]. `on` gets the part done, many
+    /// times a second, and stops the work by answering no. Then there is no audio.
+    pub fn speak(&mut self, voice: &Voice, s: &Speech, mut on: impl FnMut(f32) -> bool) -> Result<Option<Vec<f32>>, String> {
         let (text, lang, words) = (c(s.text)?, c(s.lang)?, c(&voice.text)?);
         let samples = c_int::try_from(voice.audio.len()).map_err(|_| "the voice sample is too long")?;
         let mut p = MaybeUninit::<ffi::Tts>::zeroed();
+        let mut work = Work { part: 0.0, on: &mut on };
+        let work: *mut Work = &mut work;
         let mut out = ffi::Audio { samples: ptr::null_mut(), n_samples: 0, sample_rate: 0, channels: 0 };
         // SAFETY: the library fills the struct; every pointer outlives the call; `out` is copied
         // before the library frees it.
@@ -102,13 +119,19 @@ impl Engine {
             p.ref_audio_24k = voice.audio.as_ptr();
             p.ref_n_samples = samples;
             p.ref_text = words.as_ptr();
+            p.mg_seed = s.seed;
+            p.cancel = Some(stop);
+            p.cancel_user_data = work.cast();
+            p.part = &raw mut (*work).part;
             if let Some(seconds) = s.seconds {
                 p.t_override = ffi::ov_duration_sec_to_tokens(self.0, seconds);
                 p.postproc = false;
             }
             let status = ffi::ov_synthesize(self.0, &p, &mut out);
             let made = if status == 0 && !out.samples.is_null() {
-                Ok(std::slice::from_raw_parts(out.samples, out.n_samples as usize).to_vec())
+                Ok(Some(std::slice::from_raw_parts(out.samples, out.n_samples as usize).to_vec()))
+            } else if status == ffi::CANCELLED {
+                Ok(None)
             } else {
                 Err(last_error())
             };

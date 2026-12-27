@@ -28,6 +28,11 @@ struct MaskgitConfig {
     float    position_temperature = 5.0f;
     float    class_temperature    = 0.0f;
     uint64_t seed                 = 42;  // only consulted when temperatures > 0
+
+    // Cyber Transcript: asked before every step, with the part of this call
+    // that is done. True stops the generation, which then returns nothing.
+    bool (*stop)(void * ud, float part) = nullptr;
+    void * stop_ud                      = nullptr;
 };
 
 // Build the cosine timesteps: t_shift * t / (1 + (t_shift - 1) * t) on
@@ -176,6 +181,11 @@ static std::vector<int32_t> maskgit_generate(PipelineTTS *         pt,
                                       S);
 
     for (int step = 0; step < cfg.num_step; step++) {
+        if (cfg.stop && cfg.stop(cfg.stop_ud, (float) step / (float) cfg.num_step)) {
+            pipeline_tts_llm_batched_ctx_free(pt, &batched_ctx);
+            return {};
+        }
+
         int k_demask = sched[step];
         if (k_demask <= 0) {
             continue;

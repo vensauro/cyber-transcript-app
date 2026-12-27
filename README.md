@@ -1,7 +1,8 @@
 # Cyber Transcript
 
 A native app for recordings and meetings. It transcribes on your own computer, edits audio by its text or its waveform,
-and tells speakers apart. Voice cloning and dubbing come next. Written in Rust with GPUI, for Windows first and Linux too.
+tells speakers apart, and speaks new text in a cloned voice. Dubbing comes next. Written in Rust with GPUI, for Windows
+first and Linux too.
 
 - [PLAN.md](PLAN.md): what is planned, what is done, and what was measured.
 - [app/](app): the source, and in `app/vendor` the parts made by others.

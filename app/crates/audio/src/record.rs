@@ -348,7 +348,10 @@ fn default(source: Source) -> Option<cpal::Device> {
 
 /// The name of the device that would be recorded now.
 pub fn device_name(source: Source) -> Option<String> {
-    default(source)?.description().ok().map(|d| d.name().to_owned())
+    // A thread of its own, which ends: asking changes the thread's COM mode for good. Windows opens
+    // sound devices on the same pool of threads the app works on, and fails to on one so changed.
+    let ask = move || default(source)?.description().ok().map(|d| d.name().to_owned());
+    std::thread::spawn(ask).join().ok()?
 }
 
 impl Input for Device {

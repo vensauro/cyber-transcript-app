@@ -1,13 +1,109 @@
-//! `speak`: clones a voice without opening a window. Writes the audio and, next to it, a report.
+//! Speech in a cloned voice: the thread that makes it for the window, and the `speak` command.
 //!
 //! cyber-transcript speak --voice ref.wav --words ref.txt --text "…" --lang pt --out out.wav
 //!     [--steps 32] [--seconds 4.5] [--device CPU] [--models folder]
 
-use ct_audio::{Wav, resample, write_wav};
+use crate::models::Model;
+use ct_audio::{Resampler, Wav, write_wav};
+use ct_core::{Take, Takes};
 use ct_voice::{Engine, RATE, Speech, Voice};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+/// Steps of refinement.
+pub const BEST: u32 = 32;
+pub const FAST: u32 = 12;
+
+/// The model gives its graphics memory back after this long without work.
+const IDLE: Duration = Duration::from_secs(120);
+
+pub struct Order {
+    /// The voice's sound, and what is said in it.
+    pub sound: PathBuf,
+    pub words: String,
+    pub take: Take,
+    pub steps: u32,
+    pub stop: Arc<AtomicBool>,
+}
+
+pub enum Job {
+    Speak(Order),
+    /// Lets the graphics driver compile its programs, so the first speech does not wait for that.
+    Warm,
+    /// Lets go of the model and its files.
+    Rest,
+}
+
+pub enum Report {
+    /// The part done.
+    Part(f32),
+    /// The speech, nothing when stopped, or why it failed.
+    Done(Result<Option<Take>, String>),
+}
+
+fn load_voice(sound: &Path, words: &str) -> Result<Voice, String> {
+    let wav = Wav::open(sound).map_err(|e| format!("{}: {e}", sound.display()))?;
+    let r = Resampler::new(wav.rate(), RATE);
+    Ok(Voice { audio: r.file(&wav, None, 0..r.len(wav.frames())), text: words.trim().to_owned() })
+}
+
+fn load_engine(data: &Path, device: Option<&str>) -> Result<Engine, String> {
+    match Model::Voices.files(data).as_deref() {
+        Some([model, codec]) => Engine::load(model, codec, device),
+        _ => Err("the OmniVoice model is not there. Download it under Models.".into()),
+    }
+}
+
+/// Speaks one order after the other, for as long as the app runs.
+pub fn work(data: &Path, takes: &Takes, jobs: &mpsc::Receiver<Job>, tell: impl Fn(Report) -> bool) {
+    let mut engine: Option<Engine> = None;
+    loop {
+        let wait = if engine.is_some() { IDLE } else { Duration::MAX };
+        let job = match jobs.recv_timeout(wait) {
+            Ok(j) => j,
+            Err(mpsc::RecvTimeoutError::Timeout) => Job::Rest,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        match job {
+            Job::Rest => engine = None,
+            Job::Warm => {
+                let hum = (0..RATE * 2).map(|i| 0.1 * (i as f32 * 0.05).sin()).collect();
+                let s = Speech { text: "Hello.", lang: "en", steps: 2, seconds: None, seed: 0 };
+                engine = load_engine(data, None).ok();
+                if let Some(e) = &mut engine {
+                    let _ = e.speak(&Voice { audio: hum, text: "Hm.".into() }, &s, |_| true);
+                }
+            }
+            Job::Speak(o) => {
+                let go = || !o.stop.load(Relaxed);
+                let done = (|| {
+                    if !go() {
+                        return Ok(None);
+                    }
+                    let e = match &mut engine {
+                        Some(e) => e,
+                        none => none.insert(load_engine(data, None)?),
+                    };
+                    let voice = load_voice(&o.sound, &o.words)?;
+                    // The time is as good as any number: the same text comes out new each time.
+                    let s = Speech { text: &o.take.text, lang: &o.take.lang, steps: o.steps, seconds: None, seed: ct_core::library::now() };
+                    let Some(x) = e.speak(&voice, &s, |part| tell(Report::Part(part)) && go())? else { return Ok(None) };
+                    let take = Take { seconds: x.len() as f64 / f64::from(RATE), ..o.take.clone() };
+                    takes.add(take, |p| write_wav(p, &x, RATE)).map(Some).map_err(|e| format!("could not save the speech: {e}"))
+                })();
+                if done.is_err() {
+                    engine = None; // the next try starts clean
+                }
+                if !tell(Report::Done(done)) {
+                    return;
+                }
+            }
+        }
+    }
+}
 
 pub fn run(args: Vec<String>) -> Result<(), String> {
     let mut o = HashMap::new();
@@ -30,34 +126,68 @@ fn speak<'a>(
     need: &dyn Fn(&str) -> Result<&'a String, String>,
     out: &PathBuf,
 ) -> Result<String, String> {
-    let wav = Wav::open(need("voice")?).map_err(|e| e.to_string())?;
-    let mono: Vec<f32> = (0..wav.frames()).map(|i| wav.mono(i)).collect();
     let words = std::fs::read_to_string(need("words")?).map_err(|e| e.to_string())?;
-    let voice = Voice { audio: resample(&mono, wav.rate(), RATE), text: words.trim().to_owned() };
-    let models = o.get("models").map(PathBuf::from).or_else(|| Some(crate::settings::data_dir()?.join("models"))).ok_or("no models folder")?;
+    let voice = load_voice(Path::new(need("voice")?), &words)?;
     let number = |k: &str| o.get(k).map(|v| v.parse::<f32>().map_err(|_| format!("--{k} is not a number"))).transpose();
+    let device = o.get("device").map(String::as_str);
 
     let t = Instant::now();
-    let mut engine = Engine::load(
-        &models.join("omnivoice-base-Q8_0.gguf"),
-        &models.join("omnivoice-tokenizer-Q8_0.gguf"),
-        o.get("device").map(String::as_str),
-    )?;
+    let mut engine = match o.get("models").map(PathBuf::from) {
+        Some(m) => Engine::load(&m.join("omnivoice-base-Q8_0.gguf"), &m.join("omnivoice-tokenizer-Q8_0.gguf"), device),
+        None => load_engine(&crate::settings::data_dir().ok_or("no data folder")?, device),
+    }?;
     let loaded = t.elapsed().as_secs_f32();
     let s = Speech {
         text: need("text")?,
         lang: o.get("lang").map_or("", String::as_str),
-        steps: number("steps")?.unwrap_or(32.0) as u32,
+        steps: number("steps")?.unwrap_or(BEST as f32) as u32,
         seconds: number("seconds")?,
+        seed: number("seed")?.unwrap_or(42.0) as u64,
     };
     let mut report = format!("load {loaded:.2} s\n");
     // Twice: the first run also compiles the GPU programs.
     for run in ["first", "second"] {
         let t = Instant::now();
-        let audio = engine.speak(&voice, &s)?;
+        let audio = engine.speak(&voice, &s, |_| true)?.ok_or("stopped")?;
         let (took, length) = (t.elapsed().as_secs_f32(), audio.len() as f32 / RATE as f32);
         report += &format!("{run}: {length:.3} s of speech in {took:.2} s = {:.1}x realtime\n", length / took);
         write_wav(out, &audio, RATE).map_err(|e| e.to_string())?;
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs the model and a voice: `CT_VOICE_DATA=folder cargo test -- --ignored speaks`, with `models` and `voices` in it.
+    #[test]
+    #[ignore = "needs the OmniVoice model"]
+    fn warms_speaks_stops_and_rests() {
+        let data = PathBuf::from(std::env::var_os("CT_VOICE_DATA").expect("CT_VOICE_DATA"));
+        let voices = ct_core::Voices { dir: data.join("voices") };
+        let voice = voices.list().into_iter().next().expect("a voice");
+        let dir = std::env::temp_dir().join(format!("ct-speak-{}", std::process::id()));
+        let takes = Takes { dir: dir.clone() };
+        let order = |id: u64, stop: bool| {
+            let take = Take { id, voice: voice.name.clone(), text: "Uma frase curta.".into(), lang: "pt".into(), seconds: 0.0 };
+            let stop = Arc::new(AtomicBool::new(stop));
+            Job::Speak(Order { sound: voices.sound(&voice.name), words: voice.text.clone(), take, steps: FAST, stop })
+        };
+        let (send, jobs) = mpsc::channel();
+        for job in [Job::Warm, order(1, false), order(2, true), Job::Rest, order(3, false)] {
+            send.send(job).unwrap();
+        }
+        drop(send);
+        let done = std::cell::RefCell::new(Vec::new());
+        work(&data, &takes, &jobs, |r| {
+            if let Report::Done(d) = r {
+                done.borrow_mut().push(d.unwrap().map(|t| t.seconds > 0.5));
+            }
+            true
+        });
+        assert_eq!(*done.borrow(), [Some(true), None, Some(true)]);
+        assert_eq!(takes.list().len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

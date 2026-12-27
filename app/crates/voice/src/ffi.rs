@@ -1,8 +1,8 @@
-//! `omnivoice.h`, ABI version 4. Field order must match the header exactly.
+//! `omnivoice.h`, ABI version 5. Field order must match the header exactly.
 
 use std::ffi::{c_char, c_int, c_void};
 
-pub const ABI: c_int = 4;
+pub const ABI: c_int = 5;
 
 #[repr(C)]
 pub struct Audio {
@@ -51,7 +51,11 @@ pub struct Tts {
     pub on_chunk: Option<unsafe extern "C" fn(*const f32, c_int, *mut c_void) -> bool>,
     pub on_chunk_user_data: *mut c_void,
     pub postproc: bool,
+    pub part: *mut f32,
 }
+
+/// `OV_STATUS_CANCELLED`.
+pub const CANCELLED: c_int = -5;
 
 unsafe extern "C" {
     pub fn ov_last_error() -> *const c_char;

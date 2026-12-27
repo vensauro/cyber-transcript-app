@@ -107,6 +107,29 @@ pub fn inside(placed: &[Placed], range: &Range<u64>) -> Range<usize> {
     }
 }
 
+/// The words that lie whole inside a range, and the range without the half words at its edges.
+/// Quiet up to 0.15 s stays before the first word and after the last.
+pub fn whole(placed: &[Placed], range: &Range<u64>, rate: u32) -> (Range<usize>, Range<u64>) {
+    let (slack, quiet) = (u64::from(rate) / 20, u64::from(rate) * 3 / 20);
+    let there = |p: &Placed| p.start + slack >= range.start && p.end <= range.end + slack;
+    let mut picked = inside(placed, range);
+    while !picked.is_empty() && !there(&placed[picked.start]) {
+        picked.start += 1;
+    }
+    while !picked.is_empty() && !there(&placed[picked.end - 1]) {
+        picked.end -= 1;
+    }
+    if picked.is_empty() {
+        return (picked, range.clone());
+    }
+    let before = picked.start.checked_sub(1).map_or(0, |i| placed[i].end);
+    let after = placed.get(picked.end).map_or(u64::MAX, |p| p.start);
+    let (first, last) = (placed[picked.start].start, placed[picked.end - 1].end);
+    let start = first.saturating_sub(quiet).max(before.min(first)).max(range.start.min(first));
+    let end = last.saturating_add(quiet).min(after.max(last)).min(range.end.max(last));
+    (picked, start..end)
+}
+
 pub fn text(placed: &[Placed], words: &[Word]) -> String {
     let mut out = String::new();
     for p in placed {

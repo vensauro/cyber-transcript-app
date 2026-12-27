@@ -31,7 +31,7 @@ mod tests {
 
     #[test]
     fn every_icon_in_the_window_is_bundled() {
-        let source = [include_str!("shell.rs"), include_str!("editor.rs"), include_str!("recording.rs")].concat();
+        let source = [include_str!("shell.rs"), include_str!("editor.rs"), include_str!("recording.rs"), include_str!("voices.rs")].concat();
         let used: Vec<_> = source.split('"').filter(|s| s.starts_with("icons/") && s.ends_with(".svg")).collect();
         assert!(used.len() >= 28);
         for path in used {

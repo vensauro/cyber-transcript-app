@@ -6,6 +6,7 @@ mod files;
 mod icons;
 mod job;
 mod models;
+mod new_voice;
 mod recording;
 mod settings;
 mod shell;
@@ -13,6 +14,7 @@ mod speak;
 mod theme;
 mod ui;
 mod view;
+mod voices;
 mod waveform;
 
 use gpui_kit::*;

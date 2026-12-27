@@ -5,14 +5,14 @@
 mod pilot;
 
 use crate::bench::Bench;
-use crate::job::{self, Found, Sound};
+use crate::job::{self, Found, Sample, Sound};
 use crate::recording::speaker;
 use crate::theme::{Palette, alpha, is_dark};
 use crate::ui::{button, card, icon, tool};
 use crate::view::{View, clock};
 use crate::waveform::{Audio, Marks, Place, overview, ruler, waveform};
 use ct_audio::{Mix, Player};
-use ct_core::words::{correct, inside, is_filler, name, paragraphs, place, span, text};
+use ct_core::words::{correct, inside, is_filler, name, paragraphs, place, span, text, whole};
 use ct_core::{Clip, History, Library, Placed, Project, State, Timeline, Word};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -53,6 +53,8 @@ pub enum EditorEvent {
     Notice(SharedString),
     /// The user asks who speaks in the words that are there.
     Speakers,
+    /// The user wants a voice made from this.
+    Voice(Sample),
     Saved,
 }
 
@@ -420,6 +422,35 @@ impl Editor {
         } else {
             self.notice("No filler words found.", cx);
         }
+    }
+
+    /// Hands the selection over to make a voice from.
+    fn voice(&mut self, cx: &mut Context<Self>) {
+        let Some(picked) = self.picked(cx) else { return };
+        if self.progress.is_some() {
+            return self.notice("A voice needs the words said. Wait for the transcript to finish.", cx);
+        }
+        let (said, range) = whole(&self.placed, &picked, self.rate());
+        let seconds = self.seconds(range.end - range.start);
+        if !(3.0..=30.0).contains(&seconds) {
+            return self.notice(format!("{seconds:.1} seconds selected. Select 3 to 30 seconds. 5 to 15 work best."), cx);
+        }
+        let words = self.words();
+        let mut who: Vec<u8> = self.placed[said.clone()].iter().map(|p| words[p.word].who).collect();
+        who.sort_unstable();
+        who.dedup();
+        if who.len() > 1 {
+            return self.notice("More than one person speaks here. Select only one.", cx);
+        }
+        let who = who.first().copied().unwrap_or(0);
+        let known = self.project.people.get(usize::from(who).wrapping_sub(1)).filter(|n| !["Me", "Others"].contains(&n.as_str()) && !n.starts_with("Speaker "));
+        cx.emit(EditorEvent::Voice(Sample {
+            mix: self.audio.mix.clone(),
+            range,
+            channel: (self.project.tracks && who > 0).then_some(usize::from(who > 1)),
+            text: text(&self.placed[said], words),
+            name: known.cloned().unwrap_or_default(),
+        }));
     }
 
     /// Opens a field to correct the selected words.
@@ -860,6 +891,7 @@ impl Editor {
         div()
             .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(2.0))
             .child(
@@ -907,6 +939,8 @@ impl Editor {
             .child(tool("softer", "icons/volume-1.svg", "Quieter, 3 dB", false, true, p).on_click(cx.listener(|this, _, _, cx| this.shape(true, |t, r| t.amplify(r, 0.707_95), cx))))
             .child(tool("louder", "icons/volume-2.svg", "Louder, 3 dB", false, true, p).on_click(cx.listener(|this, _, _, cx| this.shape(true, |t, r| t.amplify(r, 1.412_54), cx))))
             .child(div().flex_1())
+            .child(button("new-voice", "New Voice…", p, false).when(!some, |s| s.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.voice(cx))))
+            .child(div().w(px(6.0)))
             .child(button("pauses", "Remove Pauses", p, false).on_click(cx.listener(|this, _, _, cx| this.drop_pauses(cx))))
             .child(div().w(px(6.0)))
             .child(button("fillers", "Remove Fillers", p, false).on_click(cx.listener(|this, _, _, cx| this.drop_fillers(cx))))

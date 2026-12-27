@@ -1,18 +1,32 @@
 //! The slow work of a recording: import and transcription. Runs on a background thread.
 
-use ct_audio::{Echo, Peaks, Resampler, Wav, fit, import, silences};
+use ct_audio::{Echo, Mix, Peaks, Resampler, Wav, fit, import, resample, silences};
 use ct_core::{Clip, Library, Project, Timeline, Word, library, words};
 use ct_speech::{Event, who::Who};
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Brings a file into the library and returns its folder. The file itself is only read.
 pub fn bring_in(lib: &Library, path: &Path, go: impl Fn(f64) -> bool) -> io::Result<PathBuf> {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    start(lib, path, name, |to| {
+        let converted = import(path, to, go)?;
+        if converted { Ok("audio.wav".into()) } else { std::path::absolute(path) }
+    })
+}
+
+/// Makes a recording of its own out of speech made here, which can then be deleted.
+pub fn adopt(lib: &Library, sound: &Path, name: String) -> io::Result<PathBuf> {
+    start(lib, sound, name, |to| std::fs::copy(sound, to).map(|_| "audio.wav".into()))
+}
+
+/// Makes a project. `fetch` may write the sound to the path it is given, and tells where it is.
+fn start(lib: &Library, origin: &Path, name: String, fetch: impl FnOnce(&Path) -> io::Result<PathBuf>) -> io::Result<PathBuf> {
     let dir = lib.folder()?;
     let made = (|| {
-        let converted = import(path, &dir.join("audio.wav"), go)?;
-        let audio = if converted { PathBuf::from("audio.wav") } else { std::path::absolute(path)? };
+        let audio = fetch(&dir.join("audio.wav"))?;
         let wav = Wav::open(dir.join(&audio))?;
         if wav.frames() == 0 {
             return Err(io::Error::other("the file has no sound"));
@@ -20,9 +34,9 @@ pub fn bring_in(lib: &Library, path: &Path, go: impl Fn(f64) -> bool) -> io::Res
         let frames = wav.frames() as u64;
         let p = Project {
             version: 1,
-            name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            name,
             audio,
-            origin: std::path::absolute(path)?,
+            origin: std::path::absolute(origin)?,
             created: library::now(),
             rate: wav.rate(),
             frames,
@@ -332,6 +346,35 @@ pub fn as_text(path: &Path, placed: &[ct_core::Placed], said: &[Word], people: &
     }
 }
 
+/// Part of a recording to make a voice from.
+#[derive(Clone)]
+pub struct Sample {
+    pub mix: Mix,
+    pub range: Range<u64>,
+    /// The track to take when each has another person, or all.
+    pub channel: Option<usize>,
+    /// What is said in it, and who says it, as far as that is known.
+    pub text: String,
+    pub name: String,
+}
+
+impl Sample {
+    pub fn seconds(&self) -> f64 {
+        (self.range.end - self.range.start) as f64 / f64::from(self.mix.wav.rate())
+    }
+
+    /// The edited sound as the voice model wants it.
+    pub fn sound(&self) -> Vec<f32> {
+        let mix = Mix { tracks: false, ..self.mix.clone() };
+        let ch = mix.channels();
+        let mut all = vec![0.0; (self.range.end - self.range.start) as usize * ch];
+        mix.read(self.range.start, &mut all);
+        let one = |f: &[f32]| self.channel.map_or_else(|| f.iter().sum::<f32>() / ch as f32, |c| f[c]);
+        let x: Vec<f32> = all.chunks_exact(ch).map(one).collect();
+        resample(&x, mix.wav.rate(), ct_voice::RATE)
+    }
+}
+
 /// What the editor needs of a project's sound.
 pub struct Sound {
     pub wav: Arc<Wav>,
@@ -379,6 +422,42 @@ mod tests {
         assert_eq!(Library::load(&busy).unwrap().frames, 0);
         assert!(lib.list().len() == 1 && (cfg!(windows) || !empty.exists()));
         drop(lock);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_sample_takes_one_track_of_the_edit() {
+        let p = std::env::temp_dir().join(format!("ct-sample-{}.wav", std::process::id()));
+        let mut w = ct_audio::WavWriter::create(&p, 48_000, 2).unwrap();
+        w.write(&[0.5, -0.25].repeat(48_000)).unwrap();
+        w.finish().unwrap();
+        let timeline = Timeline::new(vec![Clip::new(0, 48_000)]).remove(10_000..20_000);
+        let mix = Mix { wav: Arc::new(Wav::open(&p).unwrap()), timeline: Arc::new(timeline), tracks: true };
+        let sample = |channel| Sample { mix: mix.clone(), range: 14_000..38_000, channel, text: "".into(), name: "".into() };
+        for (channel, level) in [(Some(0), 0.5), (Some(1), -0.25), (None, 0.125)] {
+            let x = sample(channel).sound();
+            assert_eq!(x.len(), 12_000);
+            assert!((x[6_000] - level).abs() < 0.01, "{channel:?}: {}", x[6_000]);
+        }
+        assert_eq!(sample(None).seconds(), 0.5);
+        drop(mix);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn speech_becomes_a_recording_of_its_own() {
+        let root = std::env::temp_dir().join(format!("ct-adopt-{}", std::process::id()));
+        let lib = Library { dir: root.join("library"), old: root.join("old") };
+        std::fs::create_dir_all(&root).unwrap();
+        let sound = root.join("1.wav");
+        ct_audio::write_wav(&sound, &[0.1; 2_400], 24_000).unwrap();
+        let dir = adopt(&lib, &sound, "Ana: Olá".into()).unwrap();
+        assert_eq!(lib.made_from(&sound), Some(dir.clone()));
+        std::fs::remove_file(&sound).unwrap();
+        let (p, _) = open(&dir).unwrap();
+        assert_eq!((p.name.as_str(), p.frames, p.transcribed), ("Ana: Olá", 2_400, false));
+        assert!(adopt(&lib, &sound, "gone".into()).is_err());
+        assert_eq!(lib.list().len(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 

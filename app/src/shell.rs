@@ -6,12 +6,15 @@ mod pilot;
 use crate::bench::Bench;
 use crate::editor::{Editor, EditorEvent};
 use crate::job::{self, Found, Heard};
-use crate::models;
+use crate::models::{self, Model};
+use crate::new_voice::{NewVoice, NewVoiceEvent};
 use crate::recording::{RecordEvent, RecordView};
 use crate::settings::{Settings, data_dir};
+use crate::speak::Job;
 use crate::theme::{self, Palette, ROW_HEIGHT, SIDEBAR_WIDTH, TOOLBAR_HEIGHT};
 use crate::ui::{button, card, icon, tool};
 use crate::view::clock;
+use crate::voices::{VoicesEvent, VoicesView, title};
 use ct_audio::{ENDINGS, Wav};
 use ct_core::{Entry, Library, Place, Word, library::fold};
 use ct_speech::LANGUAGES;
@@ -45,14 +48,21 @@ enum Area {
     Settings,
 }
 
-const AREAS: [(Area, &str, &str, &str); 6] = [
-    (Area::Record, "Record", "icons/mic.svg", ""),
-    (Area::Editor, "Editor", "icons/audio-lines.svg", ""),
-    (Area::Voices, "Voices", "icons/audio-waveform.svg", "Voice cloning arrives in Phase 3, dubbing in Phase 4."),
-    (Area::Library, "Library", "icons/library.svg", ""),
-    (Area::Models, "Models", "icons/cpu.svg", ""),
-    (Area::Settings, "Settings", "icons/settings.svg", ""),
+const AREAS: [(Area, &str, &str); 6] = [
+    (Area::Record, "Record", "icons/mic.svg"),
+    (Area::Editor, "Editor", "icons/audio-lines.svg"),
+    (Area::Voices, "Voices", "icons/audio-waveform.svg"),
+    (Area::Library, "Library", "icons/library.svg"),
+    (Area::Models, "Models", "icons/cpu.svg"),
+    (Area::Settings, "Settings", "icons/settings.svg"),
 ];
+
+/// A download going on.
+struct Fetch {
+    model: Model,
+    part: f32,
+    stop: Arc<AtomicBool>,
+}
 
 /// A transcription waiting or going on.
 struct Listen {
@@ -93,9 +103,12 @@ pub struct Shell {
     opening_name: Option<SharedString>,
     editor: Option<(Entity<Editor>, Subscription)>,
     record: Entity<RecordView>,
-    /// Part done of the download of the speaker model.
-    getting: Option<f32>,
-    stop_getting: Arc<AtomicBool>,
+    voices: Entity<VoicesView>,
+    /// The form for a voice from the selection in the editor.
+    new_voice: Option<(Entity<NewVoice>, Subscription)>,
+    fetches: Vec<Fetch>,
+    /// The model whose removal waits for a second click.
+    sure_model: Option<Model>,
     /// Files being brought in, with the seconds done.
     importing: Vec<(u64, SharedString, f64)>,
     imports: u64,
@@ -163,7 +176,17 @@ impl Shell {
             InputState::new(window, cx).placeholder("Ana, Lobão, OmniVoice").default_value(settings.names.clone())
         });
         let record = cx.new(|cx| RecordView::new(library.clone(), settings.from, start.pretend, cx));
+        let voices = cx.new(|cx| VoicesView::new(&data, window, cx));
         let subscriptions = vec![
+            cx.subscribe_in(&voices, window, |this, _, e: &VoicesEvent, window, cx| match e {
+                VoicesEvent::Notice(s) => this.say(s.clone(), cx),
+                VoicesEvent::Models => {
+                    this.area = Area::Models;
+                    cx.notify();
+                }
+                VoicesEvent::Edit(take, sound) => this.edit_speech(title(take), take.lang.clone(), sound.clone(), window, cx),
+            }),
+            cx.observe(&voices, |_, _, cx| cx.notify()),
             cx.subscribe_in(&record, window, |this, record, e: &RecordEvent, window, cx| match e {
                 RecordEvent::Start => {
                     let (lang, names) = (this.settings.lang.clone(), this.settings.names.clone());
@@ -225,8 +248,10 @@ impl Shell {
             opening_name: None,
             editor: None,
             record,
-            getting: None,
-            stop_getting: Arc::default(),
+            voices,
+            new_voice: None,
+            fetches: vec![],
+            sure_model: None,
             importing: vec![],
             imports: 0,
             listens: vec![],
@@ -279,6 +304,7 @@ impl Shell {
     /// What must not be lost when the window closes.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.record.update(cx, |r, _| r.close());
+        self.voices.update(cx, |v, _| v.close());
         self.close_editor(cx);
     }
 
@@ -414,6 +440,7 @@ impl Shell {
     // The editor.
 
     fn close_editor(&mut self, cx: &mut Context<Self>) {
+        self.new_voice = None;
         if let Some((e, _)) = self.editor.take() {
             e.update(cx, |e, _| e.close());
         }
@@ -467,10 +494,11 @@ impl Shell {
                     b.borrow_mut().loaded = began.elapsed();
                     editor.update(cx, |e, _| e.bench = Some(b.clone()));
                 }
-                let on = cx.subscribe(&editor, |this, editor, e: &EditorEvent, cx| match e {
+                let on = cx.subscribe_in(&editor, window, |this, editor, e: &EditorEvent, window, cx| match e {
                     EditorEvent::Notice(s) => this.say(s.clone(), cx),
                     EditorEvent::Saved => this.list(cx),
-                    EditorEvent::Speakers => this.find_speakers(&editor, cx),
+                    EditorEvent::Speakers => this.find_speakers(editor, cx),
+                    EditorEvent::Voice(sample) => this.ask_voice(sample.clone(), window, cx),
                     EditorEvent::Transcribe => {
                         let (dir, name) = (editor.read(cx).dir.clone(), editor.read(cx).name());
                         this.transcribe(dir, name, cx);
@@ -485,6 +513,62 @@ impl Shell {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Shows the form for a new voice over the editor.
+    fn ask_voice(&mut self, sample: job::Sample, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.voices.read(cx).store.clone();
+        let form = cx.new(|cx| NewVoice::new(store, sample, window, cx));
+        let on = cx.subscribe_in(&form, window, |this, _, e: &NewVoiceEvent, window, cx| {
+            this.new_voice = None;
+            match e {
+                NewVoiceEvent::Closed => {
+                    if let Some((e, _)) = &this.editor {
+                        let focus = e.read(cx).focus.clone();
+                        focus.focus(window, cx);
+                    }
+                }
+                NewVoiceEvent::Saved(name) => {
+                    this.area = Area::Voices;
+                    this.voices.update(cx, |v, cx| {
+                        v.picked = Some(name.clone());
+                        v.say.update(cx, |s, cx| s.focus(window, cx));
+                        v.look(cx);
+                    });
+                }
+            }
+            cx.notify();
+        });
+        self.new_voice = Some((form, on));
+        cx.notify();
+    }
+
+    /// Opens speech that was made here as a recording of its own.
+    fn edit_speech(&mut self, name: String, lang: String, sound: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        let called: SharedString = name.clone().into();
+        let work = cx.background_executor().spawn(async move {
+            match library.made_from(&sound) {
+                Some(dir) => Ok((dir, false)),
+                None => job::adopt(&library, &sound, name).map(|dir| (dir, true)),
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = work.await;
+            this.update_in(cx, |this, window, cx| match done {
+                Ok((dir, new)) => {
+                    if new {
+                        this.list(cx);
+                        let lang = if lang.is_empty() { this.settings.lang.clone() } else { lang };
+                        this.order(dir.clone(), called.clone(), lang, None, cx);
+                    }
+                    this.open(dir, called, window, cx);
+                }
+                Err(e) => this.say(format!("Could not open: {e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn open_entry(&mut self, e: &Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -534,21 +618,21 @@ impl Shell {
         }
         let e = editor.read(cx);
         let (dir, name, words) = (e.dir.clone(), e.name(), e.all_words());
-        self.order(dir, name, Some(words), cx);
+        self.order(dir, name, self.settings.lang.clone(), Some(words), cx);
     }
 
     fn transcribe(&mut self, dir: PathBuf, name: SharedString, cx: &mut Context<Self>) {
-        self.order(dir, name, None, cx);
+        self.order(dir, name, self.settings.lang.clone(), None, cx);
     }
 
-    fn order(&mut self, dir: PathBuf, name: SharedString, said: Option<Vec<Word>>, cx: &mut Context<Self>) {
+    fn order(&mut self, dir: PathBuf, name: SharedString, lang: String, said: Option<Vec<Word>>, cx: &mut Context<Self>) {
         if self.listens.iter().any(|l| l.dir == dir) {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
         let order = Order {
             dir: dir.clone(),
-            lang: self.settings.lang.clone(),
+            lang,
             names: self.settings.names.clone(),
             who: models::speakers(&self.data),
             said,
@@ -641,7 +725,7 @@ impl Shell {
     // Drawing.
 
     fn sidebar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let items = AREAS.map(|(area, name, path, _)| {
+        let items = AREAS.map(|(area, name, path)| {
             let on = self.area == area;
             div()
                 .id(name)
@@ -658,8 +742,11 @@ impl Shell {
                 .tag("area", name, name)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.area = area;
-                    if area == Area::Record {
-                        this.record.update(cx, |r, cx| r.look(cx));
+                    this.sure_model = None;
+                    match area {
+                        Area::Record => this.record.update(cx, |r, cx| r.look(cx)),
+                        Area::Voices => this.voices.update(cx, |v, cx| v.look(cx)),
+                        _ => {}
                     }
                     let focus = match &this.editor {
                         Some((e, _)) if area == Area::Editor => e.read(cx).focus.clone(),
@@ -693,7 +780,16 @@ impl Shell {
             let state = l.part.map_or("Waiting".into(), |p| format!("Transcribing {:.0}%", p * 100.0));
             (l.name.clone(), state, l.part)
         });
-        let work = imports.chain(listens).take(5).map(|(name, state, part)| {
+        let voices = self.voices.read(cx);
+        let speaks = voices.busy().then(|| {
+            let state = voices.part().map_or("Loading the model".into(), |p| format!("Speaking {:.0}%", p * 100.0));
+            ("New speech".into(), state, voices.part())
+        });
+        let gets = self.fetches.iter().map(|f| {
+            let name = if f.model == Model::Voices { "OmniVoice" } else { "Speaker model" };
+            (name.into(), format!("Downloading {:.0}%", f.part * 100.0), Some(f.part))
+        });
+        let work = imports.chain(listens).chain(speaks).chain(gets).take(5).map(|(name, state, part)| {
             div()
                 .px(px(8.0))
                 .py(px(6.0))
@@ -920,39 +1016,79 @@ impl Shell {
             )
     }
 
-    fn get_model(&mut self, cx: &mut Context<Self>) {
-        if self.getting.is_some() {
+    fn get_model(&mut self, model: Model, cx: &mut Context<Self>) {
+        if self.fetches.iter().any(|f| f.model == model) {
             return;
         }
-        self.getting = Some(0.0);
-        self.stop_getting = Arc::default();
-        let (data, stop) = (self.data.clone(), self.stop_getting.clone());
+        let stop = Arc::<AtomicBool>::default();
+        self.fetches.push(Fetch { model, part: 0.0, stop: stop.clone() });
+        let (data, halt) = (self.data.clone(), stop.clone());
         let (tell, told) = async_channel::unbounded();
         let work = cx.background_executor().spawn(async move {
             let mut last = Instant::now();
-            models::get_speakers(&data, |part| {
+            model.get(&data, |part| {
                 if last.elapsed() > Duration::from_millis(100) {
                     last = Instant::now();
                     let _ = tell.try_send(part);
                 }
-                !stop.load(Relaxed)
+                !halt.load(Relaxed)
             })
         });
         cx.spawn(async move |this, cx| {
             while let Ok(part) = told.recv().await {
                 this.update(cx, |this, cx| {
-                    this.getting = Some(part);
+                    if let Some(f) = this.fetches.iter_mut().find(|f| f.model == model) {
+                        f.part = part;
+                    }
                     cx.notify();
                 })
                 .ok();
             }
             let done = work.await;
             this.update(cx, |this, cx| {
-                this.getting = None;
-                match done {
-                    Ok(()) => this.say("New transcripts now show who speaks. For older ones use Find Speakers in the editor.", cx),
-                    Err(_) if this.stop_getting.load(Relaxed) => {}
-                    Err(e) => this.say(format!("Could not download: {e}"), cx),
+                this.fetches.retain(|f| f.model != model);
+                match (done, model) {
+                    (Ok(()), Model::Speakers) => this.say("New transcripts now show who speaks. For older ones use Find Speakers in the editor.", cx),
+                    (Ok(()), Model::Voices) => {
+                        this.voices.read(cx).tell(Job::Warm);
+                        this.say("Voices can speak now.", cx);
+                    }
+                    (Err(_), _) if stop.load(Relaxed) => {}
+                    (Err(e), _) => this.say(format!("Could not download: {e}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn remove_model(&mut self, model: Model, cx: &mut Context<Self>) {
+        if self.sure_model.take() != Some(model) {
+            self.sure_model = Some(model);
+            return cx.notify();
+        }
+        if model == Model::Voices {
+            if self.voices.read(cx).busy() {
+                return self.say("It is speaking right now. Try again after that.", cx);
+            }
+            self.voices.read(cx).tell(Job::Rest);
+        }
+        let data = self.data.clone();
+        cx.spawn(async move |this, cx| {
+            // Windows keeps the files until the model is unloaded.
+            let mut done = Ok(());
+            for _ in 0..40 {
+                done = model.remove(&data);
+                if done.is_ok() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
+            this.update(cx, |this, cx| {
+                if let Err(e) = done {
+                    this.say(format!("Could not remove it: {e}"), cx);
                 }
                 cx.notify();
             })
@@ -963,26 +1099,37 @@ impl Shell {
     }
 
     fn models(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let here = models::speakers(&self.data).is_some();
-        let right = match self.getting {
-            Some(part) => div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(div().text_color(p.secondary).child(format!("{:.0}%", part * 100.0)))
-                .child(button("stop-get", "Cancel", p, false).on_click(cx.listener(|this, _, _, _| this.stop_getting.store(true, Relaxed)))),
-            None if here => div().child(button("remove", "Remove", p, false).on_click(cx.listener(|this, _, _, cx| {
-                if let Err(e) = models::remove_speakers(&this.data) {
-                    this.say(format!("Could not remove it: {e}"), cx);
-                }
-                cx.notify();
-            }))),
-            None => div().child(button("get", "Download, 103 MB", p, true).on_click(cx.listener(|this, _, _, cx| this.get_model(cx)))),
+        let buttons = |model: Model, id: &str, cx: &mut Context<Self>| {
+            if let Some(f) = self.fetches.iter().find(|f| f.model == model) {
+                let stop = f.stop.clone();
+                return div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().text_color(p.secondary).child(format!("{:.0}%", f.part * 100.0)))
+                    .child(button(format!("stop-{id}"), "Cancel", p, false).on_click(move |_, _, _| stop.store(true, Relaxed)));
+            }
+            let missing = model.missing(&self.data);
+            if missing > 0 {
+                return div().child(
+                    button(format!("get-{id}"), format!("Download, {} MB", missing / 1_000_000), p, true)
+                        .on_click(cx.listener(move |this, _, _, cx| this.get_model(model, cx))),
+                );
+            }
+            let asked = self.sure_model == Some(model);
+            div().child(
+                button(format!("remove-{id}"), if asked { "Remove from this computer" } else { "Remove" }, p, false)
+                    .when(asked, |s| s.bg(p.error).text_color(p.on_accent))
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_model(model, cx))),
+            )
         };
+        let speakers = buttons(Model::Speakers, "speakers", cx).flex_none();
+        let voices = buttons(Model::Voices, "omnivoice", cx).flex_none();
         div().flex_1().px(px(20.0)).child(
             card(p)
                 .child(row(p, "Transcription", "tinyasr. Portuguese, English, Spanish and Italian.", true).child(div().flex_none().text_color(p.secondary).child("Inside the app")))
-                .child(row(p, "Who speaks", "Nemotron 3 Diarization by NVIDIA. Tells up to eight people apart, on this computer.", false).child(right.flex_none())),
+                .child(row(p, "Who speaks", "Nemotron 3 Diarization by NVIDIA. Tells up to eight people apart, on this computer.", false).child(speakers))
+                .child(row(p, "Voices", "OmniVoice by k2-fsa. Speaks in a cloned voice, on this computer. Not for commercial use.", false).child(voices)),
         )
     }
 
@@ -1036,7 +1183,7 @@ impl Render for Shell {
             Area::Settings => self.settings(p, cx),
             Area::Record => div().flex_1().min_h_0().child(self.record.clone()),
             Area::Models => self.models(p, cx),
-            _ => self.message(p, AREAS.iter().find(|a| a.0 == self.area).map_or("", |a| a.3), "", false, cx),
+            Area::Voices => div().flex_1().min_h_0().child(self.voices.clone()),
         };
         div()
             .size_full()
@@ -1072,13 +1219,15 @@ impl Render for Shell {
             .child(self.sidebar(p, cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .flex()
                     .flex_col()
                     .child(self.toolbar(p, window, cx))
-                    .child(body),
+                    .child(body)
+                    .when_some(self.new_voice.as_ref().filter(|_| self.area == Area::Editor), |s, (form, _)| s.child(form.clone())),
             )
             .when_some(self.notice.clone(), |s, (text, _)| {
                 // Hushpen's floating dark pill.
