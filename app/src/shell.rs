@@ -1038,6 +1038,17 @@ impl Render for Shell {
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(13.0))
             .track_focus(&self.focus)
+            // A click beside the editor, as on its toolbar, leaves the keyboard with it.
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if this.area == Area::Editor
+                    && let Some((e, _)) = &this.editor
+                    && !window.default_prevented()
+                {
+                    let focus = e.read(cx).focus.clone();
+                    focus.focus(window, cx);
+                    window.prevent_default();
+                }
+            }))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 let known = |p: &PathBuf| p.extension().is_some_and(|e| ENDINGS.iter().any(|k| e.eq_ignore_ascii_case(k)));
                 let (good, bad): (Vec<_>, Vec<_>) = files.paths().iter().cloned().partition(known);
