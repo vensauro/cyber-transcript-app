@@ -228,6 +228,42 @@ Not measured yet: how close the clone sounds to the person, which needs a human 
   recordings much longer than an hour.
 - Before and after examples are in `samples/phase5`, which is not in git.
 
+### Phase 6, on Linux (WSL, RTX 5060 Ti)
+
+- **The bot's own code speaks through the new server, unchanged.** Its `process_tts` was run from a copy of `bot.py` with a
+  pretend Discord around it, started and stopped by its scripts. Only `start_bot.sh` changes, by a few lines. **The real
+  bot, connected to Discord, was not tried, and nothing in its folder was changed.**
+- **It is a separate small program**, `cyber-voice-server`, by the user's decision: the app stays only an app, and both
+  share the code that reads voices and speaks. It has no window code.
+- **CUDA instead of Vulkan.** The bot runs in WSL, where Vulkan does not reach the NVIDIA card. CUDA 13.3 was already
+  installed there. The app itself still uses Vulkan.
+- **Speed**, with the bot's own steps and one cloned voice, against the server the bot uses today:
+
+| Text | Steps | Speech | New server | Today's server |
+|---|---|---|---|---|
+| 8 words | 12 | about 5 s | 0.60 s | 0.77 s |
+| 42 words | 16 | 25 s | 3.5 s | 4.2 s |
+| 101 words | 32 | 59 s | 18.2 s | 18.9 s |
+
+- It is ready 1.1 s after it starts, and the first request takes about half a second more. Other programs were using the
+  card, so small differences mean little.
+- **Without the card it is too slow for a conversation:** 61 s for the 8 words.
+- **Memory:** 0.99 GB at most (0.97 GB today), 1.5 GB on the processor alone, and about 2 GB on the card, which other
+  programs made hard to measure exactly. It keeps the model loaded, as today's server does.
+- **Size:** one 56 MB executable, built for the card of this computer. It needs NVIDIA's CUDA libraries installed, about
+  540 MB, as today's server does.
+- All 25 voices of the bot are read. 13 are 24-bit WAV files, which the app refused, and 4 have eight channels with sound
+  in two, which came out four times too quiet. Both are corrected in the app too, and speaking with a 24-bit voice was
+  checked in its window. A 24-bit WAV that is imported is now used as it is, not converted first.
+- tinyasr heard every word right in the 4 clips it was given.
+- **Safety:** it listens only on this computer unless there is a key, reads voices only from its own folder, writes no
+  files, takes at most 64 KB and 5000 letters, and refuses pages in a browser.
+- It speaks one request at a time and 16 may wait. When a client leaves, its speech stops at the next step. Ctrl+C and
+  `kill` stop it within 0.8 s, also while it speaks, and who waits is told. On the processor alone, one step can take 5 s.
+- All 73 tests pass on Windows and on Linux, and one more needs the voice model. A test that records in real time failed once
+  on Windows while two builds kept the processor at 100%, and passed 6 of 6 times after.
+- Not tested: a connection from another computer, hours of use, and other NVIDIA cards.
+
 ## Cloning model comparison
 
 | Model | Portuguese voice similarity | Portuguese word errors | Weights licence | Verdict |
@@ -323,7 +359,7 @@ The old Tauri editor had one region and a CROP button. The new one:
 
 The Python bot calls a patched `omnivoice.cpp` server at `POST 127.0.0.1:8080/v1/audio/speech`.
 
-- Add a headless Linux mode: `cyber-transcript serve --port 8080`, accepting the same request, including `steps`,
+- A separate small program for Linux, `cyber-voice-server --port 8080`, accepts the same request, including `steps`,
   `ref_wav_path` and `ref_txt_path`, plus `/health`. The bot then needs no changes to `bot.py`, only to `start_bot.sh`.
 - This removes the patch and the separate server build.
 - Share voices: the app reads and writes the bot's `voices/name.wav` + `name.txt` format.
@@ -339,8 +375,9 @@ app/
     speech/   tinyasr, language detection, speaker labels
     voice/    omnivoice.cpp bindings
     llm/      llama.cpp bindings
+    server/   cyber-voice-server, a program of its own that speaks for the Discord bot
     ui/       GPUI
-  src/main.rs window by default, `serve` for headless
+  src/main.rs the app
 ```
 
 - OmniVoice and llama.cpp share **one** copy of ggml, the one in `omnivoice.cpp`. Two would clash.
@@ -356,7 +393,7 @@ app/
 | **3. Voices** | Create a voice from a selection, text to speech | A voice made from a selection speaks new text |
 | **4. Dubbing** | Translate, clone, fit timing, export | A short English video is dubbed into Portuguese in sync |
 | **5. AI enhancement** | Correction diff, glossary, summaries | Meeting notes are generated fully offline |
-| **6. Bot server** | Linux headless mode | The bot runs against it unmodified |
+| **6. Bot server** | A small voice server for Linux | The bot runs against it unmodified |
 
 **Qt decision:** GPUI stays. It met the Phase 0 target with almost all of each frame to spare.
 

@@ -8,6 +8,8 @@ links = "omnivoice"
 [features]
 # Off: runs on the processor only, for a computer without a graphics card.
 vulkan = []
+# NVIDIA cards on Linux, see build.rs.
+cuda = []
 
 [build-dependencies]
 cmake = "0.1"

@@ -31,6 +31,29 @@ cyber-transcript dub talk.mp4 --to pt --out talk-pt.mp4
 `enhance` writes the text with every correction accepted, the list of what changed (`talk.changes.txt`) and the notes
 (`talk.notes.md`). `--speakers` and the corrections need the models from the app's Models page.
 
+## Voice server
+
+`cyber-voice-server` is a small separate program for Linux that speaks for other programs, such as the Discord bot
+lobao-falador. The app does not need it. For an NVIDIA card, WSL included, it needs NVIDIA's CUDA toolkit in
+`/usr/local/cuda` (or in `CUDA_PATH`), to build and to run:
+
+```
+cd app
+cargo build --release -p cyber-voice-server --features cuda
+target/release/cyber-voice-server --models folder --voices folder --port 8080
+```
+
+- `--models` is the folder with the two `omnivoice-*-Q8_0.gguf` files, and `--voices` the one with `name.wav` and
+  `name.txt` for each voice. It writes to neither. Stop it with Ctrl+C or `kill`.
+- `GET /health` answers 200 once the model is loaded. `POST /v1/audio/speech` takes JSON with `input`, and if wanted
+  `voice`, `ref_wav_path` and `ref_txt_path`, `steps` (1 to 100), `language`, `seed`, and `response_format`: `wav`, or
+  `pcm`, which is the default.
+- It speaks one request at a time, up to 16 wait, and a request ends when its client leaves.
+- Voices are read only from the `--voices` folder, wherever a request points. Pages in a browser are refused.
+- Only programs on the same computer reach it. To let others in, put a secret key of 16 letters or more in the environment
+  variable `CYBER_TRANSCRIPT_KEY` and add `--host 0.0.0.0`. Clients then send it as `Authorization: Bearer …`. The
+  connection is not encrypted, so use it only on a network you trust.
+
 ## Licence
 
 AGPL-3.0, see [app/LICENSE](app/LICENSE). The parts in `app/vendor` keep their own licences.

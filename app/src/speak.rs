@@ -4,7 +4,7 @@
 //!     [--steps 32] [--seconds 4.5] [--device CPU] [--models folder]
 
 use crate::models::Model;
-use ct_audio::{Resampler, Wav, write_wav};
+use ct_audio::write_wav;
 use ct_core::{Take, Takes};
 use ct_llm::Writer;
 use ct_voice::{Engine, RATE, Speech, Voice};
@@ -93,9 +93,8 @@ pub enum Report {
 }
 
 pub fn load_voice(sound: &Path, words: &str) -> Result<Voice, String> {
-    let wav = Wav::open(sound).map_err(|e| format!("{}: {e}", sound.display()))?;
-    let r = Resampler::new(wav.rate(), RATE);
-    Ok(Voice { audio: r.file(&wav, None, 0..r.len(wav.frames())), text: words.trim().to_owned() })
+    let audio = ct_audio::voice(sound, RATE).map_err(|e| format!("{}: {e}", sound.display()))?;
+    Ok(Voice { audio, text: words.trim().to_owned() })
 }
 
 fn load_engine(data: &Path, device: Option<&str>) -> Result<Engine, String> {
@@ -178,7 +177,7 @@ fn speak<'a>(
 
     let t = Instant::now();
     let mut engine = match o.get("models").map(PathBuf::from) {
-        Some(m) => Engine::load(&m.join("omnivoice-base-Q8_0.gguf"), &m.join("omnivoice-tokenizer-Q8_0.gguf"), device),
+        Some(m) => Engine::open(&m, device),
         None => load_engine(&crate::settings::data_dir().ok_or("no data folder")?, device),
     }?;
     let loaded = t.elapsed().as_secs_f32();

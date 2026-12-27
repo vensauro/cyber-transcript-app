@@ -178,6 +178,26 @@ impl WavWriter {
     }
 }
 
+/// A voice as the voice model wants it: the whole file, mono, at the given rate.
+pub fn voice(path: impl AsRef<Path>, rate: u32) -> io::Result<Vec<f32>> {
+    let wav = Wav::open(path)?;
+    let r = Resampler::new(wav.rate(), rate);
+    let mut audio = r.file(&wav, None, 0..r.len(wav.frames()));
+    let channels = wav.channels();
+    if channels > 2 {
+        // Recorders write eight channels with sound in two. The empty ones must not make the mean, and
+        // with it the speech, quieter.
+        let (mut loud, mut i) = (vec![false; channels], 0);
+        wav.each(0..wav.frames(), |s| {
+            loud[i % channels] |= s.abs() > 0.001;
+            i += 1;
+        });
+        let up = channels as f32 / loud.iter().filter(|l| **l).count().max(1) as f32;
+        audio.iter_mut().for_each(|s| *s *= up);
+    }
+    Ok(audio)
+}
+
 /// Writes mono 16-bit audio.
 pub fn write_wav(path: impl AsRef<Path>, x: &[f32], rate: u32) -> io::Result<()> {
     let mut w = WavWriter::create(path, rate, 1)?;

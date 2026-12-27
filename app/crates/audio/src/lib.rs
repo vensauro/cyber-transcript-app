@@ -12,7 +12,7 @@ mod record;
 pub mod video;
 mod wav;
 
-pub use convert::{Resampler, WavWriter, resample, write_wav};
+pub use convert::{Resampler, WavWriter, resample, voice, write_wav};
 pub use import::{ENDINGS, import};
 pub use fit::{fit, silences};
 pub use echo::Echo;
