@@ -1,5 +1,8 @@
 //! The window: Hushpen's sidebar and toolbar around the views, and the work going on behind them.
 
+#[cfg(feature = "pilot")]
+mod pilot;
+
 use crate::bench::Bench;
 use crate::editor::{Editor, EditorEvent};
 use crate::job::{self, Found, Heard};
@@ -16,6 +19,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use gpui_pilot::Tag;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -237,6 +241,8 @@ impl Shell {
             bench: start.report.map(|r| Rc::new(RefCell::new(Bench::new(r)))),
             _subscriptions: subscriptions,
         };
+        #[cfg(feature = "pilot")]
+        shell.pilot(window, cx);
         shell.list(cx);
         shell.recover(cx);
         if let Some(file) = start.file {
@@ -649,6 +655,7 @@ impl Shell {
                 .when(!on, |s| s.hover(|s| s.bg(theme::alpha(p.selection, p.selection.a * 0.6))))
                 .child(icon(path, 16.0, if on { p.label } else { p.secondary }))
                 .child(name)
+                .tag("area", name, name)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.area = area;
                     if area == Area::Record {
@@ -875,6 +882,7 @@ impl Shell {
                                                 .when(!asked, |s| s.invisible().group_hover("row", |s| s.visible()).child(icon("icons/trash.svg", 14.0, p.secondary)))
                                                 .when(asked, |s| s.bg(p.error).text_color(p.on_accent).child("Delete edits and transcript"))
                                                 .hover(|s| s.opacity(0.8))
+                                                .tag("button", format!("delete-{row}"), if asked { "Delete edits and transcript" } else { "Delete" })
                                                 .on_click(move |_, _, cx| {
                                                     cx.stop_propagation();
                                                     let dir = dir.clone();
@@ -900,6 +908,7 @@ impl Shell {
                                             .child(day(e.created))
                                             .child(if e.seconds > 0.0 { clock(e.seconds, 1.0) } else { "Old app".into() }),
                                     )
+                                    .tag("recording", format!("row-{row}"), e.name.clone())
                                     .on_click(move |_, window, cx| shown.update(cx, |this, cx| this.open_entry(&open, window, cx)))
                             })
                             .collect::<Vec<_>>()
@@ -989,6 +998,7 @@ impl Shell {
                 .rounded(px(4.0))
                 .when(on, |s| s.bg(p.accent).text_color(p.on_accent))
                 .child(name)
+                .tag("language", name, name)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings.lang = code.into();
                     this.keep_settings(cx);
@@ -1038,6 +1048,17 @@ impl Render for Shell {
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(13.0))
             .track_focus(&self.focus)
+            // A click beside the editor, as on its toolbar, leaves the keyboard with it.
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if this.area == Area::Editor
+                    && let Some((e, _)) = &this.editor
+                    && !window.default_prevented()
+                {
+                    let focus = e.read(cx).focus.clone();
+                    focus.focus(window, cx);
+                    window.prevent_default();
+                }
+            }))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 let known = |p: &PathBuf| p.extension().is_some_and(|e| ENDINGS.iter().any(|k| e.eq_ignore_ascii_case(k)));
                 let (good, bad): (Vec<_>, Vec<_>) = files.paths().iter().cloned().partition(known);

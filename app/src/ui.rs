@@ -4,12 +4,14 @@ use crate::theme::Palette;
 use gpui_kit::component::{Icon, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use gpui_pilot::Tag;
 
 pub fn icon(path: &'static str, size: f32, color: Rgba) -> Icon {
     Icon::empty().path(path).size(px(size)).text_color(color)
 }
 
 pub fn button(id: &'static str, label: impl Into<SharedString>, p: Palette, primary: bool) -> Stateful<Div> {
+    let label = label.into();
     let (bg, fg) = if primary { (p.accent, p.on_accent) } else { (p.control, p.label) };
     div()
         .id(id)
@@ -23,7 +25,8 @@ pub fn button(id: &'static str, label: impl Into<SharedString>, p: Palette, prim
         .text_color(fg)
         .hover(|s| s.opacity(0.85))
         .active(|s| s.opacity(0.7))
-        .child(label.into())
+        .child(label.clone())
+        .tag("button", id, label)
 }
 
 /// A square button that says what it does, and its key, when pointed at.
@@ -41,6 +44,7 @@ pub fn tool(id: &'static str, path: &'static str, tip: &'static str, on: bool, e
         .when(enabled, |s| s.hover(|s| s.bg(p.control)).active(|s| s.opacity(0.7)))
         .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
         .child(icon(path, 16.0, color))
+        .tag(if enabled { "button" } else { "off-button" }, id, tip)
 }
 
 pub fn card(p: Palette) -> Div {

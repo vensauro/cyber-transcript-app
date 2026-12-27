@@ -1,0 +1,5 @@
+{
+  "build": ["cargo", "build", "--no-default-features", "--features", "pilot", "--target-dir", "target/pilot"],
+  "run": ["target/pilot/debug/cyber-transcript.exe"],
+  "args": ["--data", "target/pilot-data"]
+}

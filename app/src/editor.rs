@@ -1,6 +1,9 @@
 //! The editor: the waveform and the transcript are two views of one selection. Cutting either cuts
 //! both, and the recording itself never changes.
 
+#[cfg(feature = "pilot")]
+mod pilot;
+
 use crate::bench::Bench;
 use crate::job::{self, Found, Sound};
 use crate::recording::speaker;
@@ -15,6 +18,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use gpui_pilot::Tag;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -878,7 +882,8 @@ impl Editor {
                     .rounded(px(5.0))
                     .hover(|s| s.bg(p.control))
                     .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Playback speed").build(w, cx))
-                    .child(label)
+                    .child(label.clone())
+                    .tag("button", "speed", label)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let i = SPEEDS.iter().position(|s| *s == this.speed).unwrap_or(0);
                         this.speed = SPEEDS[(i + 1) % SPEEDS.len()];
@@ -921,6 +926,7 @@ impl Editor {
                 .hover(|s| s.bg(p.control))
                 .child(icon(path, 14.0, p.secondary))
                 .child(label)
+                .tag("button", id, label)
         };
         let audio = "icons/audio-lines.svg";
         let file = "icons/file-text.svg";
@@ -972,6 +978,8 @@ impl Editor {
                 s.child(button("ask", "Transcribe", p, true).on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Transcribe))))
             });
         }
+        #[cfg(feature = "pilot")]
+        pilot::begin_text();
         let (paras, placed) = (self.paras.clone(), self.placed.clone());
         let picked = self.selection.as_ref().map(|s| inside(&self.placed, s)).unwrap_or_default();
         let now = self.word_at(self.cursor).filter(|_| self.player.is_playing() || self.selection.is_none());
@@ -999,6 +1007,8 @@ impl Editor {
                 }
                 let styled = StyledText::new(para.text.clone()).with_highlights(marks);
                 let layout = styled.layout().clone();
+                #[cfg(feature = "pilot")]
+                pilot::drew_text(i, &layout);
                 let (paras, over) = (paras.clone(), layout.clone());
                 let word = move |layout: &TextLayout, at: Point<Pixels>| {
                     let byte = layout.index_for_position(at).unwrap_or_else(|near| near);
@@ -1039,7 +1049,8 @@ impl Editor {
                                             .text_color(speaker(who, p))
                                             .cursor_pointer()
                                             .hover(|s| s.opacity(0.7))
-                                            .child(n)
+                                            .child(n.clone())
+                                            .tag("speaker", format!("who-{i}"), n)
                                             .on_click(move |_, window, cx| me3.update(cx, |this, cx| this.name_who(i, window, cx))),
                                     ),
                                 )
@@ -1058,7 +1069,8 @@ impl Editor {
                                     me2.update(cx, |this, cx| this.text_over(w, cx));
                                 }
                             })
-                            .child(styled)),
+                            .child(styled)
+                            .tag("paragraph", format!("paragraph-{i}"), para.text.clone())),
                     )
                     .into_any_element()
             })
@@ -1088,7 +1100,8 @@ impl Editor {
                     .rounded(px(5.0))
                     .bg(p.control)
                     .hover(|s| s.opacity(0.7))
-                    .child(n)
+                    .child(n.clone())
+                    .tag("button", format!("person-{w}"), n)
                     .on_click(cx.listener(move |this, _, window, cx| this.give(w, window, cx)))
             });
             let chips: Vec<_> = chips.collect();
@@ -1185,7 +1198,8 @@ impl Render for Editor {
                                 if let Some(b) = &bench {
                                     b.borrow_mut().painted(took);
                                 }
-                            })),
+                            }))
+                            .tag("waveform", "wave", ""),
                     ),
             )
             .child(
@@ -1198,7 +1212,8 @@ impl Render for Editor {
                         this.jump(e.position);
                         cx.notify();
                     }))
-                    .child(overview(self.audio.clone(), self.view, self.cursor as f64, p, self.strip.clone())),
+                    .child(overview(self.audio.clone(), self.view, self.cursor as f64, p, self.strip.clone()))
+                    .tag("overview", "overview", ""),
             )
             .child(self.tools(p, cx))
             .child(self.transcript(p, cx))
