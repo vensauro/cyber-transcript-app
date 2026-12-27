@@ -59,10 +59,10 @@ impl Writer {
                 return Ok(None);
             }
         }
-        Err(format!("the translation model did not load: {}", text(&why)))
+        Err(format!("the language model did not load: {}", text(&why)))
     }
 
-    /// Answers `user` in at most `most` tokens. `on` is asked after every token and stops the work by
+    /// Answers `user` in at most `most` tokens. `on` is asked after every few tokens and stops the work by
     /// answering no: then there is no answer.
     pub fn ask<F: FnMut() -> bool>(&mut self, system: &str, user: &str, most: usize, mut on: F) -> Result<Option<String>, String> {
         let clean = |s: &str| CString::new(s.replace('\0', " ")).map_err(|e| e.to_string());
@@ -74,7 +74,7 @@ impl Writer {
         match r {
             0 => Ok(Some(text(&out))),
             1 => Ok(None),
-            _ => Err(format!("the translation model failed: {}", text(&out))),
+            _ => Err(format!("the language model failed: {}", text(&out))),
         }
     }
 }

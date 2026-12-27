@@ -10,12 +10,12 @@
 struct ct_llm {
     llama_model *            model = nullptr;
     llama_context *          ctx   = nullptr;
-    llama_sampler *          pick  = nullptr;
+    llama_batch              batch = llama_batch_init(32, 0, 1);
     std::vector<llama_token> kept; // what the context remembers
     bool                     gemma = false;
 
     ~ct_llm() {
-        if (pick) llama_sampler_free(pick);
+        llama_batch_free(batch);
         if (ctx) llama_free(ctx);
         if (model) llama_model_free(model);
     }
@@ -68,8 +68,6 @@ extern "C" ct_llm * ct_llm_load(const char * path, bool gpu, uint32_t room, ct_g
         char arch[64] = {};
         llama_model_meta_val_str(h->model, "general.architecture", arch, sizeof arch);
         h->gemma = !strncmp(arch, "gemma4", 6);
-        h->pick = llama_sampler_chain_init(llama_sampler_chain_default_params());
-        llama_sampler_chain_add(h->pick, llama_sampler_init_greedy());
         ct_llm * done = h;
         h = nullptr;
         return done;
@@ -125,15 +123,62 @@ extern "C" int ct_llm_ask(ct_llm * h, const char * system, const char * user, in
             if (!go(data)) return 1;
             if (!feed(all.data() + at, (int) std::min<size_t>(512, all.size() - at))) return fail();
         }
+        // Always the likeliest token.
+        auto best = [&](int at) {
+            const float * p = llama_get_logits_ith(h->ctx, at);
+            return (llama_token) (std::max_element(p, p + llama_vocab_n_tokens(v)) - p);
+        };
+        // An answer often repeats the question. So the tokens that followed the same three there are tried
+        // together, and those that are not what the model says are taken back: the answer is the same, sooner.
+        const int ahead = 16;
+        std::vector<llama_token> told(all);
+        size_t from = 0; // where in the question the answer goes on, 0 when it does not
+        auto follow = [&](llama_token t) {
+            if (from && from < all.size() && all[from] == t) return from + 1;
+            size_t n = told.size();
+            for (size_t i = all.size(); i-- > 2;)
+                if (all[i] == told[n - 1] && all[i - 1] == told[n - 2] && all[i - 2] == told[n - 3]) return i + 1;
+            return (size_t) 0;
+        };
         std::string said;
-        for (int i = 0; i < most; i++) {
+        llama_token t = best(-1);
+        for (int made = 0; made < most;) {
             if (!go(data)) return 1;
-            llama_token t = llama_sampler_sample(h->pick, h->ctx, -1);
-            if (llama_vocab_is_eog(v, t)) break;
-            char piece[256];
-            int n = llama_token_to_piece(v, t, piece, sizeof piece, 0, false);
-            if (n > 0) said.append(piece, n);
-            if (!feed(&t, 1)) return fail();
+            std::vector<llama_token> next;
+            bool over = false;
+            // Takes a token as said. False when the answer ends with it.
+            auto take = [&](llama_token x) {
+                if (llama_vocab_is_eog(v, x) || made >= most) return over = true, false;
+                char piece[256];
+                int n = llama_token_to_piece(v, x, piece, sizeof piece, 0, false);
+                if (n > 0) said.append(piece, n);
+                made++;
+                told.push_back(x);
+                from = follow(x);
+                return true;
+            };
+            if (!take(t)) break;
+            next.push_back(t);
+            for (size_t i = from; i && i < all.size() && (int) next.size() <= ahead && !llama_vocab_is_control(v, all[i]); i++) next.push_back(all[i]);
+            const llama_pos start = (llama_pos) h->kept.size();
+            if (start + (llama_pos) next.size() > (llama_pos) llama_n_ctx(h->ctx)) next.resize(1);
+            for (size_t i = 0; i < next.size(); i++) {
+                h->batch.token[i] = next[i];
+                h->batch.pos[i] = start + (llama_pos) i;
+                h->batch.n_seq_id[i] = 1;
+                h->batch.seq_id[i][0] = 0;
+                h->batch.logits[i] = 1;
+            }
+            h->batch.n_tokens = (int) next.size();
+            if (llama_decode(h->ctx, h->batch)) return fail();
+            size_t right = 1;
+            for (;; right++) {
+                t = best((int) right - 1);
+                if (right == next.size() || t != next[right] || !take(t)) break;
+            }
+            h->kept.insert(h->kept.end(), next.begin(), next.begin() + right);
+            if (right < next.size() && !llama_memory_seq_rm(memory, 0, start + (llama_pos) right, -1)) return fail();
+            if (over) break;
         }
         say(out, cap, said);
         return 0;

@@ -37,7 +37,7 @@ const WRITER: [Part; 1] = [Part {
     sha256: "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3",
 }];
 
-pub const WRITER_ABOUT: &str = "Gemma 4 E4B by Google. Translates dubs, on this computer. Works best on a graphics card with 8 GB.";
+pub const WRITER_ABOUT: &str = "Gemma 4 E4B by Google. Corrects transcripts, writes notes and translates dubs, on this computer. Works best on a graphics card with 8 GB.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Model {
@@ -45,7 +45,7 @@ pub enum Model {
     Speakers,
     /// Speaks in someone's voice.
     Voices,
-    /// Translates.
+    /// Corrects, writes notes and translates.
     Writer,
 }
 

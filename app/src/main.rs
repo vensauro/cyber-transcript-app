@@ -4,6 +4,7 @@ mod bench;
 mod dub;
 mod dubbing;
 mod editor;
+mod enhance;
 mod files;
 mod icons;
 mod job;
@@ -28,6 +29,7 @@ fn main() {
     let command = match words.next().as_deref() {
         Some("speak") => Some(speak::run as fn(Vec<String>) -> Result<(), String>),
         Some("dub") => Some(dubbing::command as _),
+        Some("enhance") => Some(enhance::command as _),
         Some("transcribe") => Some(job::command as _),
         _ => None,
     };

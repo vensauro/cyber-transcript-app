@@ -68,7 +68,7 @@ impl Machine {
         self.engine = None;
         if self.writer.is_none() {
             let file = self.model.clone().or_else(|| Model::Writer.files(&self.data)?.pop());
-            let file = file.ok_or("the translation model is not there. Download it under Models.")?;
+            let file = file.ok_or("the language model is not there. Download it under Models.")?;
             let Some(mut w) = Writer::load(&file, &mut on)? else { return Ok(None) };
             // The first time ever, the graphics driver compiles its programs here, for up to a minute.
             if w.ask("Translate into Spanish.", "Good morning, everyone.", 8, on)?.is_none() {

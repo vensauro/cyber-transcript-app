@@ -3,8 +3,10 @@
 
 #[cfg(feature = "pilot")]
 mod pilot;
+mod review;
 
 use crate::bench::Bench;
+use crate::enhance::Want;
 use crate::job::{self, Found, Sample, Sound};
 use crate::recording::speaker;
 use crate::theme::{Palette, alpha, is_dark};
@@ -13,7 +15,7 @@ use crate::view::{View, clock};
 use crate::waveform::{Audio, Marks, Place, overview, ruler, waveform};
 use ct_audio::{Mix, Player};
 use ct_core::words::{correct, inside, is_filler, name, paragraphs, place, span, text, whole};
-use ct_core::{Clip, History, Library, Placed, Project, State, Timeline, Word};
+use ct_core::{Clip, Enhanced, History, Library, Placed, Project, State, Timeline, Word};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
@@ -25,6 +27,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+
+pub use review::Pane;
+use review::Review;
 
 #[derive(Clone, Copy)]
 enum Drag {
@@ -55,6 +60,9 @@ pub enum EditorEvent {
     Speakers,
     /// The user wants a voice made from this.
     Voice(Sample),
+    /// The user asks the AI for corrections or notes, or that it stops.
+    Enhance(Want),
+    Enough(Want),
     Saved,
 }
 
@@ -82,6 +90,9 @@ pub struct Editor {
     /// The paragraph whose speaker is being named, with the field for the name.
     naming: Option<(usize, Entity<InputState>, Subscription)>,
     exporting: bool,
+    /// What the lower half shows, and what the AI made of this recording.
+    pub pane: Pane,
+    review: Review,
     /// Part done of a transcription going on.
     pub progress: Option<f32>,
     wave: Place,
@@ -102,7 +113,6 @@ impl Editor {
         let words = Arc::new(project.words.clone());
         let mix = Mix { wav: sound.wav, timeline: timeline.clone(), tracks: project.tracks };
         let mut e = Editor {
-            dir,
             view: View::fit(timeline.len() as usize, 1.0),
             player: Player::new(mix.clone()),
             audio: Audio { mix, peaks: Arc::new(sound.peaks) },
@@ -123,6 +133,8 @@ impl Editor {
             fixing: None,
             naming: None,
             exporting: false,
+            pane: Pane::Text,
+            review: Review::load(&dir),
             progress: None,
             wave: Place::default(),
             strip: Place::default(),
@@ -130,6 +142,7 @@ impl Editor {
             dirty: false,
             saving: false,
             bench: None,
+            dir,
         };
         e.lay_text();
         e
@@ -211,6 +224,7 @@ impl Editor {
         self.placed = Rc::new(placed);
         self.paras = Rc::new(paras);
         self.heard = None;
+        self.lay_review();
     }
 
     /// Shows and plays the state the history is at now.
@@ -237,16 +251,16 @@ impl Editor {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
-                let Ok(Some((dir, p))) = this.update(cx, |this, _| {
+                let Ok(Some((dir, p, ai))) = this.update(cx, |this, _| {
                     if !std::mem::take(&mut this.dirty) {
                         this.saving = false;
                         return None;
                     }
-                    Some((this.dir.clone(), this.snapshot()))
+                    Some((this.dir.clone(), this.snapshot(), this.review.changed()))
                 }) else {
                     return;
                 };
-                let done = cx.background_executor().spawn(async move { Library::save(&dir, &p) }).await;
+                let done = cx.background_executor().spawn(async move { Library::save(&dir, &p).and_then(|()| ai.map_or(Ok(()), |a| a.save(&dir))) }).await;
                 this.update(cx, |this, cx| match done {
                     Ok(()) => cx.emit(EditorEvent::Saved),
                     Err(e) => this.notice(format!("Could not save: {e}"), cx),
@@ -270,7 +284,8 @@ impl Editor {
     /// Writes what was not written yet, at once.
     pub fn flush(&mut self) {
         if std::mem::take(&mut self.dirty) || self.saving {
-            if let Err(e) = Library::save(&self.dir, &self.snapshot()) {
+            let ai = self.review.changed();
+            if let Err(e) = Library::save(&self.dir, &self.snapshot()).and_then(|()| ai.map_or(Ok(()), |a| a.save(&self.dir))) {
                 eprintln!("{e}");
             }
         }
@@ -300,6 +315,9 @@ impl Editor {
         self.progress = None;
         self.naming = None;
         self.project.finish(found.lang, found.people);
+        if !found.asked {
+            self.review.forget();
+        }
         self.history.transcribed(Arc::new(found.words));
         self.lay_text();
         self.touch(cx);
@@ -846,12 +864,15 @@ impl Editor {
         let range = self.selection.clone().unwrap_or(whole);
         let (mix, words, rate) = (self.audio.mix.clone(), self.words().clone(), self.rate());
         let people = self.project.people.clone();
+        let notes = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")).then(|| self.notes_text());
         self.notice("Exporting…", cx);
         let to = path.clone();
         let work = cx.background_executor().spawn(async move {
             let sound = to.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("mp3"));
             if sound {
                 mix.export(range, &to, |_| true)?;
+            } else if let Some(notes) = notes {
+                ct_core::library::write_whole(&to, notes.as_bytes())?;
             } else {
                 // The part as a result of its own, so its times start at zero.
                 let part = mix.timeline.keep(range);
@@ -999,6 +1020,7 @@ impl Editor {
                 .child(row("txt", file, "Text").on_click(cx.listener(|this, _, _, cx| this.export("txt", cx))))
                 .child(row("srt", file, "Subtitles, SRT").on_click(cx.listener(|this, _, _, cx| this.export("srt", cx))))
                 .child(row("vtt", file, "Subtitles, VTT").on_click(cx.listener(|this, _, _, cx| this.export("vtt", cx))))
+                .when(self.has_notes(), |s| s.child(row("md", file, "Notes, Markdown").on_click(cx.listener(|this, _, _, cx| this.export("md", cx)))))
                 .when(cfg!(windows), |s| {
                     s.child(row("copy-file", "icons/copy.svg", "Copy as Audio File").on_click(cx.listener(|this, _, _, cx| this.copy_file(cx))))
                 }),
@@ -1255,7 +1277,11 @@ impl Render for Editor {
                     .tag("overview", "overview", ""),
             )
             .child(self.tools(p, cx))
-            .child(self.transcript(p, cx))
+            .child(match self.pane {
+                Pane::Text => self.transcript(p, cx),
+                Pane::Corrections => self.corrections(p, cx),
+                Pane::Notes => self.notes(p, cx),
+            })
             .child(self.footer(p, cx))
             .when(self.exporting, |s| s.child(self.export_menu(p, dark, cx)))
     }

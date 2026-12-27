@@ -5,7 +5,8 @@ mod pilot;
 
 use crate::bench::Bench;
 use crate::dub::{DubEvent, DubView};
-use crate::editor::{Editor, EditorEvent};
+use crate::editor::{Editor, EditorEvent, Pane};
+use crate::enhance::{self, Step, Want};
 use crate::job::{self, Found, Heard};
 use crate::models::{self, Model};
 use crate::new_voice::{NewVoice, NewVoiceEvent};
@@ -17,7 +18,7 @@ use crate::ui::{button, card, choice, choices, icon, tool};
 use crate::view::clock;
 use crate::voices::{VoicesEvent, VoicesView, title};
 use ct_audio::{ENDINGS, Wav};
-use ct_core::{Entry, Library, Place, Word, library::fold};
+use ct_core::{Enhanced, Entry, Library, Place, Word, library::fold};
 use ct_speech::LANGUAGES;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -86,10 +87,22 @@ struct Order {
     stop: Arc<AtomicBool>,
 }
 
+/// Work of the AI on a transcript, waiting or going on.
+struct Help {
+    dir: PathBuf,
+    name: SharedString,
+    want: Want,
+    part: Option<f32>,
+    stop: Arc<AtomicBool>,
+}
+
 enum Report {
     Heard(PathBuf, Heard),
     /// All the words, nothing when stopped, or why it failed.
     Done(PathBuf, Result<Option<Found>, String>),
+    Helping(PathBuf, Want, Step),
+    /// Whether it was done to the end, or why it failed.
+    Helped(PathBuf, Want, Result<bool, String>),
 }
 
 pub struct Shell {
@@ -117,7 +130,9 @@ pub struct Shell {
     importing: Vec<(u64, SharedString, f64)>,
     imports: u64,
     listens: Vec<Listen>,
+    helps: Vec<Help>,
     orders: mpsc::Sender<Order>,
+    outbox: async_channel::Sender<Report>,
     notice: Option<(SharedString, u64)>,
     notices: u64,
     /// The row whose deletion waits for a second click.
@@ -239,7 +254,8 @@ impl Shell {
         ];
         let (orders, inbox) = mpsc::channel();
         let (outbox, reports) = async_channel::unbounded();
-        std::thread::Builder::new().name("listen".into()).spawn(move || listen(inbox, outbox)).expect("a thread");
+        let tell = outbox.clone();
+        std::thread::Builder::new().name("listen".into()).spawn(move || listen(inbox, tell)).expect("a thread");
         cx.spawn(async move |this, cx| {
             while let Ok(r) = reports.recv().await {
                 if this.update(cx, |this, cx| this.report(r, cx)).is_err() {
@@ -275,7 +291,9 @@ impl Shell {
             importing: vec![],
             imports: 0,
             listens: vec![],
+            helps: vec![],
             orders,
+            outbox,
             notice: None,
             notices: 0,
             sure: None,
@@ -323,6 +341,7 @@ impl Shell {
 
     /// What must not be lost when the window closes.
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.helps.iter().for_each(|h| h.stop.store(true, Relaxed));
         self.record.update(cx, |r, _| r.close());
         self.dub.update(cx, |d, _| d.close());
         self.voices.update(cx, |v, _| v.close());
@@ -523,6 +542,9 @@ impl Shell {
                         }
                     });
                 }
+                for h in this.helps.iter().filter(|h| h.dir == dir) {
+                    editor.update(cx, |e, _| e.goes_on(h.want, h.part));
+                }
                 if let Some(b) = &this.bench {
                     b.borrow_mut().loaded = began.elapsed();
                     editor.update(cx, |e, _| e.bench = Some(b.clone()));
@@ -532,6 +554,11 @@ impl Shell {
                     EditorEvent::Saved => this.list(cx),
                     EditorEvent::Speakers => this.find_speakers(editor, cx),
                     EditorEvent::Voice(sample) => this.ask_voice(sample.clone(), window, cx),
+                    EditorEvent::Enhance(want) => this.enhance(editor, *want, cx),
+                    EditorEvent::Enough(want) => {
+                        let dir = editor.read(cx).dir.clone();
+                        this.helps.iter().filter(|h| h.dir == dir && h.want == *want).for_each(|h| h.stop.store(true, Relaxed));
+                    }
                     EditorEvent::Transcribe => {
                         let (dir, name) = (editor.read(cx).dir.clone(), editor.read(cx).name());
                         this.transcribe(dir, name, cx);
@@ -620,6 +647,7 @@ impl Shell {
         for l in self.listens.iter().filter(|l| l.dir == dir) {
             l.stop.store(true, Relaxed);
         }
+        self.helps.iter().filter(|h| h.dir == dir).for_each(|h| h.stop.store(true, Relaxed));
         let library = self.library.clone();
         cx.spawn(async move |this, cx| {
             // Windows keeps a file while anything still reads it.
@@ -683,6 +711,54 @@ impl Shell {
         cx.notify();
     }
 
+    /// Has the AI look through a recording, on the thread that has the models.
+    fn enhance(&mut self, editor: &Entity<Editor>, want: Want, cx: &mut Context<Self>) {
+        let (dir, name) = (editor.read(cx).dir.clone(), editor.read(cx).name());
+        if self.helps.iter().any(|h| h.dir == dir && h.want == want) {
+            return;
+        }
+        if Model::Writer.files(&self.data).is_none() {
+            self.area = Area::Models;
+            return self.say("Corrections and notes need the language model. Download it here once.", cx);
+        }
+        let work = editor.read(cx).for_ai(self.settings.names.clone());
+        let stop = Arc::<AtomicBool>::default();
+        let (outbox, halt, from) = (self.outbox.clone(), stop.clone(), dir.clone());
+        let job = Job::Do(Box::new(move |m| {
+            let on = |s| outbox.send_blocking(Report::Helping(from.clone(), want, s)).is_ok() && !halt.load(Relaxed);
+            let done = match want {
+                _ if halt.load(Relaxed) => Ok(false),
+                Want::Corrections => enhance::check(m, &work, on),
+                Want::Notes => enhance::note(m, &work, &mut vec![], &on).map(|n| n.is_some_and(|n| on(Step::Written(n)))),
+            };
+            if done.is_err() {
+                m.rest();
+            }
+            let _ = outbox.send_blocking(Report::Helped(from, want, done));
+        }));
+        if self.voices.read(cx).sender().send(job).is_err() {
+            return self.say("The AI stopped working. Start the app again.", cx);
+        }
+        editor.update(cx, |e, cx| e.enhancing(want, cx));
+        self.helps.push(Help { dir, name, want, part: None, stop });
+        cx.notify();
+    }
+
+    /// Changes what the AI made of a recording that is not open.
+    fn in_file(&mut self, dir: &Path, name: &str, f: impl FnOnce(&mut Enhanced), cx: &mut Context<Self>) {
+        // It may have been deleted meanwhile.
+        if !dir.join("project.json").is_file() {
+            return;
+        }
+        let done = Enhanced::load(dir).and_then(|mut e| {
+            f(&mut e);
+            e.save(dir)
+        });
+        if let Err(e) = done {
+            self.say(format!("{name}: could not save what the AI found: {e}"), cx);
+        }
+    }
+
     fn in_editor(&self, dir: &Path, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor, &mut Context<Editor>)) -> bool {
         match &self.editor {
             Some((e, _)) if e.read(cx).dir == dir => {
@@ -721,6 +797,40 @@ impl Shell {
                     l.part = Some(part);
                 }
             }
+            Report::Helping(dir, want, step) => {
+                let Some(h) = self.helps.iter_mut().find(|h| h.dir == dir && h.want == want) else { return };
+                if let Step::Part(part) = step {
+                    h.part = Some(part);
+                }
+                let name = h.name.clone();
+                if self.in_editor(&dir, cx, |_, _| ()) {
+                    self.in_editor(&dir, cx, |e, cx| e.enhanced(want, step, cx));
+                } else {
+                    match step {
+                        Step::Found(some) if !some.is_empty() => self.in_file(&dir, &name, |e| some.into_iter().for_each(|c| e.propose(c)), cx),
+                        Step::Written(notes) => self.in_file(&dir, &name, |e| e.notes = Some(notes), cx),
+                        _ => {}
+                    }
+                }
+            }
+            Report::Helped(dir, want, done) => {
+                let Some(i) = self.helps.iter().position(|h| h.dir == dir && h.want == want) else { return };
+                let h = self.helps.remove(i);
+                let whole = matches!(done, Ok(true));
+                let shown = self.in_editor(&dir, cx, |e, cx| e.enhanced_all(want, whole, cx));
+                if !shown && whole && want == Want::Corrections {
+                    self.in_file(&dir, &h.name, Enhanced::finish, cx);
+                }
+                match done {
+                    Err(e) => self.say(format!("{}: {e}", h.name), cx),
+                    // Whoever moved on is told.
+                    Ok(true) if self.area != Area::Editor || !shown => {
+                        let what = if want == Want::Notes { "the notes are written" } else { "the corrections are ready" };
+                        self.say(format!("{}: {what}.", h.name), cx);
+                    }
+                    _ => {}
+                }
+            }
             Report::Done(dir, done) => {
                 let Some(i) = self.listens.iter().position(|l| l.dir == dir) else { return };
                 let l = self.listens.remove(i);
@@ -735,6 +845,11 @@ impl Shell {
                         } else {
                             let saved = Library::load(&dir).and_then(|mut p| {
                                 p.finish(found.lang, found.people);
+                                if !found.asked {
+                                    let mut e = Enhanced::load(&dir)?;
+                                    e.forget();
+                                    e.save(&dir)?;
+                                }
                                 p.words = found.words;
                                 Library::save(&dir, &p)
                             });
@@ -831,15 +946,16 @@ impl Shell {
         });
         let dub = self.dub.read(cx);
         let dubs = dub.busy().map(|(what, part)| (dub.name(), part.map_or("Waiting".into(), |p| format!("{what} {:.0}%", p * 100.0)), part));
+        let helps = self.helps.iter().map(|h| (h.name.clone(), h.part.map_or("Waiting".into(), |p| format!("{} {:.0}%", h.want.doing(), p * 100.0)), h.part));
         let gets = self.fetches.iter().map(|f| {
             let name = match f.model {
                 Model::Voices => "OmniVoice",
                 Model::Speakers => "Speaker model",
-                Model::Writer => "Translation model",
+                Model::Writer => "Language model",
             };
             (name.into(), format!("Downloading {:.0}%", f.part * 100.0), Some(f.part))
         });
-        let work = imports.chain(listens).chain(speaks).chain(dubs).chain(gets).take(5).map(|(name, state, part)| {
+        let work = imports.chain(listens).chain(speaks).chain(dubs).chain(helps).chain(gets).take(5).map(|(name, state, part)| {
             div()
                 .px(px(8.0))
                 .py(px(6.0))
@@ -892,6 +1008,20 @@ impl Shell {
             }))
         });
         let modes = (self.area == Area::Voices).then(|| choices("modes", p, modes.into()));
+        let panes = editor.as_ref().map(|e| {
+            let now = e.read(cx).pane;
+            let all = [("Transcript", Pane::Text), ("Corrections", Pane::Corrections), ("Notes", Pane::Notes)].map(|(label, pane)| {
+                let e = e.clone();
+                choice("pane", label, now == pane, p).on_click(move |_, _, cx| {
+                    e.update(cx, |e, cx| {
+                        e.pane = pane;
+                        cx.notify();
+                    });
+                    cx.refresh_windows();
+                })
+            });
+            choices("panes", p, all.into())
+        });
         let names = self.settings.names.clone();
         let actions = dub.filter(|d| d.read(cx).dir().is_some()).map(|d| d.update(cx, |d, cx| d.actions(names, p, cx)));
         let again = self.area == Area::Voices && self.dubbing && self.dub.read(cx).dir().is_some() && self.dub.read(cx).busy().is_none();
@@ -927,6 +1057,7 @@ impl Shell {
                     .window_control_area(WindowControlArea::Drag)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .children(modes)
+                    .children(panes)
                     .child(div().min_w_0().truncate().text_color(p.secondary).child(name)),
             )
             .children(actions)
@@ -1124,7 +1255,7 @@ impl Shell {
                         this.voices.read(cx).tell(Job::Warm);
                         this.say("Voices can speak now.", cx);
                     }
-                    (Ok(()), Model::Writer) => this.say("Dubs can be translated now.", cx),
+                    (Ok(()), Model::Writer) => this.say("The AI can now correct transcripts, write notes and translate dubs.", cx),
                     (Err(_), _) if stop.load(Relaxed) => {}
                     (Err(e), _) => this.say(format!("Could not download: {e}"), cx),
                 }
@@ -1142,7 +1273,7 @@ impl Shell {
             return cx.notify();
         }
         if model != Model::Speakers {
-            if self.voices.read(cx).busy() || self.dub.read(cx).busy().is_some() {
+            if self.voices.read(cx).busy() || self.dub.read(cx).busy().is_some() || !self.helps.is_empty() {
                 return self.say("It is working right now. Try again after that.", cx);
             }
             self.voices.read(cx).tell(Job::Rest);
@@ -1206,7 +1337,7 @@ impl Shell {
                 .child(row(p, "Transcription", "tinyasr. Portuguese, English, Spanish and Italian.", true).child(div().flex_none().text_color(p.secondary).child("Inside the app")))
                 .child(row(p, "Who speaks", "Nemotron 3 Diarization by NVIDIA. Tells up to eight people apart, on this computer.", false).child(speakers))
                 .child(row(p, "Voices", "OmniVoice by k2-fsa. Speaks in a cloned voice, on this computer. Not for commercial use.", false).child(voices))
-                .child(row(p, "Translation", crate::models::WRITER_ABOUT, false).child(writer)),
+                .child(row(p, "Writing", crate::models::WRITER_ABOUT, false).child(writer)),
         )
     }
 

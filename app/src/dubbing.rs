@@ -43,7 +43,7 @@ impl Work {
 }
 
 /// The language as the translator is told, with the kind that is spoken here.
-fn language(code: &str) -> &str {
+pub fn language(code: &str) -> &str {
     match code {
         "pt" => "Brazilian Portuguese",
         "en" => "English",

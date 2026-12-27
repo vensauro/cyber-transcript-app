@@ -313,18 +313,17 @@ pub fn correct(words: &[Word], range: Range<usize>, text: &str) -> Vec<Word> {
     let new: Vec<&str> = text.split_whitespace().collect();
     let mut out = words[..range.start].to_vec();
     if let (Some(first), Some(last)) = (old.first(), old.last()) {
-        if new.len() == old.len() {
+        if new.len() == old.len() && !old[1..].iter().any(|w| w.join) {
             out.extend(old.iter().zip(new).map(|(w, t)| Word { text: t.into(), ..w.clone() }));
         } else {
             let letters = |s: &str| s.chars().count() as u64 + 1;
             let total: u64 = new.iter().map(|t| letters(t)).sum::<u64>().max(1);
             let span = last.end.saturating_sub(first.start);
-            let who = first.who;
             let mut done = 0;
-            for t in new {
+            for (i, t) in new.into_iter().enumerate() {
                 let start = first.start + span * done / total;
                 done += letters(t);
-                out.push(Word { text: t.into(), start, end: first.start + span * done / total, join: false, who });
+                out.push(Word { text: t.into(), start, end: first.start + span * done / total, join: i == 0 && first.join, who: first.who });
             }
         }
     }

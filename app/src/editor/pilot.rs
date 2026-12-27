@@ -37,6 +37,7 @@ impl Editor {
             "can_undo": self.history.can_undo(),
             "can_redo": self.history.can_redo(),
             "export_menu": self.exporting,
+            "review": self.pilot_review(),
         })
     }
 

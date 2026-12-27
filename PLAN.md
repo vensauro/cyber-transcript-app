@@ -176,6 +176,58 @@ Not measured yet: how close the clone sounds to the person, which needs a human 
 - Linux (Ubuntu, without Vulkan): builds to one 97 MB executable, and the same 60 tests pass. Neither the window nor
   dubbing was tried there.
 
+### Phase 5, on Windows
+
+- **The AI proposes corrections and writes notes, all on this computer.** Checked in the real window with a 3-minute
+  meeting and a 1-hour recording: find mistakes, accept, keep, put back, accept all, undo, hear the words, look again,
+  notes, export and copy. Cancel took under 0.8 s. While it worked on the hour, the window kept answering within 11 ms.
+- **The original stays.** Every correction keeps the old words with their times. After accepting all and putting all
+  back, the saved transcript was the same, byte by byte. Words that are not corrected keep their times and speakers, and a
+  word corrected by hand wins over the AI. A dub started later uses the accepted words.
+- **What it fixes, and what it breaks.** Words wrong against the known text, if everything is accepted:
+
+| Test | Wrong before | Wrong after | Corrections of words: better / no difference / worse |
+|---|---|---|---|
+| 1 hour, English, clean | 4.00% (374) | 3.25% (304) | 65 / 3 / 3 |
+| Meeting, English, clean | 8.02% (39) | 6.38% (31) | 7 / 2 / 1 |
+| Meeting, English, noisy | 23.66% (115) | 22.22% (108) | 6 / 2 / 0 |
+| The same with a glossary | 23.25% (113) | 20.99% (102) | 9 / 2 / 0 |
+| Meeting, Portuguese, clean | 5.29% (29) | 4.56% (25) | 2 / 6 / 0 |
+| Meeting, Portuguese, noisy | 16.97% (93) | 16.42% (90) | 4 / 4 / 1 |
+| The same with a glossary | 16.97% (93) | 15.69% (86) | 8 / 2 / 1 |
+
+- **So most errors remain.** It finds words that make no sense where they stand, and leaves the rest. "No difference" is
+  mostly one wrong word for another: without a glossary, "Docploy" (Dokploy) becomes "Deploy".
+- **The worst mistake seen changed the meaning:** in the noisy Portuguese meeting, "lançar pela metade de gerar
+  reclamação" became "lançar pelas duas e gerar reclamação". The others are grammar ("contain" to "contains"). This is
+  why nothing is accepted by itself.
+- **What it may not do.** The app compares the answer with the transcript and throws away added or dropped words, changed
+  numbers or negations, and words that do not sound alike. The last rule also cost 4 right corrections in the hour.
+- A real 1-hour meeting in Portuguese has no known text, so its 42 word corrections were judged by reading: about 35
+  right, 4 doubtful, and 3 to words that do not exist. The recording repeats itself, and so do many of the corrections.
+- **Notes**, checked by reading against the scripts. Clean Portuguese: all 6 decisions and all 4 tasks. Clean English: the
+  tasks are there, but the decision to hire someone appears only as the call to make. Noisy English: only 1 of the 5
+  decisions. Nothing was made up, but misheard names go into the notes, tasks can appear twice or among the decisions,
+  and once an offer was said to come from the wrong person. Each note leads to where it was said.
+- A note is dropped when its numbers are not in the transcript, when nothing near its line says it, or when the model,
+  asked again, does not confirm it. The notes of a long recording that is not a meeting are a list of subjects.
+- **Speed**, loading the model included: 15 s to correct the 3-minute meetings and 9 s more for their notes. The hour
+  took 57 s and 31 s. The first use after installing takes up to a minute more, while the graphics driver compiles its
+  programs.
+- The answer is mostly a copy of the text, so the model guesses up to 16 words ahead and checks them at once. The result
+  is the same and about three times faster.
+- The test meetings are scripts written for this and read by OmniVoice voices, and the noise was added by computer. The hour
+  is text by people, from the Rust book. Real meetings, with people talking over each other, can go worse.
+- There is a command without a window: `cyber-transcript enhance talk.mp4 --out talk.txt`.
+- Release build: one 129 MB executable, needing only Windows and the graphics driver. Run alone from an empty folder, it
+  gave the results in the table, and had no network connection open when looked at. All 67 tests pass, and one more that
+  needs the voice model.
+- Linux (Ubuntu, without Vulkan): builds to one 97 MB executable, and the same 67 tests pass. Neither the window nor the AI
+  was tried there.
+- Not tested: Spanish and Italian, the model on the processor alone, the smaller model file the app downloads, and
+  recordings much longer than an hour.
+- Before and after examples are in `samples/phase5`, which is not in git.
+
 ## Cloning model comparison
 
 | Model | Portuguese voice similarity | Portuguese word errors | Weights licence | Verdict |

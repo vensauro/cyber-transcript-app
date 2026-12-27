@@ -21,6 +21,7 @@ pub struct Palette {
     pub separator: Rgba,
     pub accent: Rgba,
     pub error: Rgba,
+    pub success: Rgba,
     pub wave: Rgba,
     pub on_accent: Rgba,
 }
@@ -39,6 +40,7 @@ impl Palette {
             separator: c(0x0000001A, 0xFFFFFF1A),
             accent: c(0x007AFFFF, 0x0A84FFFF),
             error: c(0xFF3B30FF, 0xFF453AFF),
+            success: c(0x248A3DFF, 0x30D158FF),
             wave: rgba(0xDC9427FF),
             on_accent: rgba(0xFFFFFFFF),
         }
