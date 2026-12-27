@@ -2969,6 +2969,7 @@ dependencies = [
 [[package]]
 name = "gpui-pilot"
 version = "0.1.0"
+source = "git+https://github.com/vensauro/gpui-pilot#4dedef4a1b30f04ed10e984a7135435acf161fd7"
 dependencies = [
  "async-channel",
  "gpui",
