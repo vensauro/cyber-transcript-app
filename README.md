@@ -6,7 +6,10 @@ computer proposes corrections for misheard words, which you accept or refuse, an
 of a meeting. Written in Rust with GPUI, for Windows first and Linux too.
 
 - [PLAN.md](PLAN.md): what is planned, what is done, and what was measured.
+- [docs/](docs): the site, published by GitHub Pages from `main`.
 - [app/](app): the source, and in `app/vendor` the parts made by others.
+
+Site: <https://vensauro.github.io/cyber-transcript-app/>
 
 ## Download
 
@@ -73,7 +76,7 @@ Models page.
 ## Voice server
 
 `cyber-voice-server` is a small separate program for Linux that speaks for other programs, such as the Discord bot
-lobao-falador. The app does not need it. For an NVIDIA card, WSL included, it needs NVIDIA's CUDA toolkit in
+[lobao-falador](https://github.com/vensauro/lobao-falador). The app does not need it. For an NVIDIA card, WSL included, it needs NVIDIA's CUDA toolkit in
 `/usr/local/cuda` (or in `CUDA_PATH`), to build and to run:
 
 ```

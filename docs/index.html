@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cyber Transcript</title>
+<meta name="description" content="A free app for Windows and Linux that transcribes recordings, edits them by their words, clones voices and dubs videos, all on your own computer.">
+<meta property="og:title" content="Cyber Transcript">
+<meta property="og:description" content="Transcribe, edit by words, clone voices and dub videos on your own computer.">
+<meta property="og:image" content="https://vensauro.github.io/cyber-transcript-app/share.png">
+<meta property="og:url" content="https://vensauro.github.io/cyber-transcript-app/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.png">
+<style>
+@font-face{font-family:Inter;font-weight:500;src:url(Inter-Medium.ttf);font-display:swap}
+@font-face{font-family:Inter;font-weight:600;src:url(Inter-SemiBold.ttf);font-display:swap}
+:root{color-scheme:light;--amber:#f3aa3c;--ink:#1c1b1a;--coal:#1e1e1e;--panel:#2a2a2a;--blue:#0a84ff;--soft:#5b554c}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;background:#fff;color:var(--ink);font:500 17px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,strong,b{font-weight:600}
+h1{font-size:clamp(36px,5.6vw,64px);line-height:1.03;letter-spacing:-.03em;margin:0;max-width:13ch;text-wrap:balance}
+h2{font-size:clamp(28px,3.6vw,42px);line-height:1.08;letter-spacing:-.025em;margin:0;text-wrap:balance}
+h3{font-size:21px;line-height:1.25;letter-spacing:-.01em;margin:0 0 8px}
+p{margin:0;max-width:62ch}
+a{color:inherit;text-underline-offset:3px}
+a:focus-visible,button:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.band{padding:clamp(48px,7vw,96px) max(5vw,20px)}
+.in{max-width:1180px;margin:auto}
+.amber{background:var(--amber)}
+nav{display:flex;align-items:center;gap:10px 26px;flex-wrap:wrap;padding-bottom:clamp(36px,6vw,76px)}
+nav b{display:flex;align-items:center;gap:10px;margin-right:auto;font-size:18px}
+nav a{text-decoration:none;padding:10px 0}nav a:hover{text-decoration:underline}
+.hero{padding-top:18px;padding-bottom:0;overflow:hidden}
+.top{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:28px 64px;align-items:end}
+.get{display:flex;flex-wrap:wrap;gap:12px;margin:24px 0 12px}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:10px;background:var(--ink);color:#fff;text-decoration:none;font:600 16px Inter,system-ui,sans-serif;border:0;cursor:pointer}
+.btn:hover{background:#000}
+.btn.alt{background:none;color:inherit;box-shadow:inset 0 0 0 2px currentColor}
+.small{font-size:15px}
+.shot{display:block;width:100%;height:auto;margin-top:clamp(36px,5vw,64px);border-radius:12px 12px 0 0;box-shadow:0 0 0 1px #0006,0 24px 70px #5a35006e}
+.dark{background:var(--coal);color:#f2f0ec}
+.dark .lead{color:#b9b5ae}
+.lead{margin-top:14px;color:var(--soft)}
+.tool{margin-top:32px;background:var(--panel);border:1px solid #3b3b3b;border-radius:12px;padding:clamp(16px,2.4vw,28px)}
+#wave{display:flex;align-items:center;height:130px;overflow:hidden}
+#wave span{display:flex;align-items:center;gap:2px;height:100%;padding:0 2px;border-radius:6px;overflow:hidden;transition:flex-grow .35s,padding .35s,opacity .25s}
+#wave i{flex:1 1 0;min-width:1px;background:var(--amber);border-radius:2px}
+#wave span.on{background:#0a84ff33}#wave span.on i{background:#3d9dff}
+#wave span.off{flex-grow:0!important;padding:0;opacity:0}
+#words{display:flex;flex-wrap:wrap;gap:4px 2px;margin:18px 0 20px}
+#words button{font:500 clamp(18px,2.2vw,23px)/1 Inter,system-ui,sans-serif;color:inherit;background:none;border:0;border-radius:7px;padding:0 6px;min-height:44px;cursor:pointer}
+#words button:hover,#words button.on{background:#0a84ff55}
+#words button[aria-pressed=true]{color:#8d8880;text-decoration:line-through}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px}
+.row .btn{min-height:44px;padding:0 16px;background:#444}.row .btn:hover{background:#555}.row .btn:disabled{opacity:.45;cursor:default}
+#len{margin-left:auto;font-variant-numeric:tabular-nums;color:#c9c5be}
+.jobs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:44px 64px;margin-top:44px}
+.jobs p{color:var(--soft)}
+.sizes{display:grid;gap:22px;margin-top:36px}
+.size{display:grid;grid-template-columns:minmax(0,17rem) minmax(0,1fr);gap:4px 32px;align-items:center}
+.size p{grid-column:1/-1;font-size:15px}
+.bar{display:flex;align-items:center;gap:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.bar i{height:22px;min-width:4px;background:var(--ink);border-radius:4px}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 56px;margin-top:36px}
+.facts p{color:var(--soft)}
+footer .in{display:flex;flex-wrap:wrap;gap:12px 40px;justify-content:space-between}
+footer a{display:inline-block;padding:6px 0}
+@media(max-width:760px){.top,.jobs,.facts,.size{grid-template-columns:minmax(0,1fr)}.shot{width:170%;max-width:none}#len{margin-left:0;width:100%}nav b{width:100%}nav{gap:0 20px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<header class="band amber hero"><div class="in">
+  <nav><b><img src="icon.png" alt="" width="36" height="36">Cyber Transcript</b><a href="#try">Try an edit</a><a href="#does">What it does</a><a href="#downloads">Sizes</a><a href="https://github.com/vensauro/cyber-transcript-app">GitHub</a></nav>
+  <div class="top">
+    <h1>Edit a recording by its words</h1>
+    <div>
+      <p>Cyber Transcript turns speech into text on your own computer. Cut a sentence from the text and it leaves the sound too. It also records meetings, clones voices and dubs videos.</p>
+      <div class="get"><a class="btn" href="https://github.com/vensauro/cyber-transcript-app/releases/latest/download/cyber-transcript-windows-x86_64.exe">Download for Windows</a><a class="btn alt" href="https://github.com/vensauro/cyber-transcript-app/releases/latest/download/cyber-transcript-linux-x86_64">Download for Linux</a></div>
+      <p class="small">Free and open source. One file of 127 MB on Windows, with no installer.</p>
+    </div>
+  </div>
+  <img class="shot" src="editor.webp" width="1582" height="991" alt="The editor: a waveform above the transcript. The words “and cut the long pause in the middle” are selected, and the same part of the sound is marked in blue.">
+</div></header>
+<main>
+<section class="band dark" id="try"><div class="in">
+  <h2>Click a word to cut it</h2>
+  <p class="lead">A small imitation of the editor, with a made-up waveform and no sound. In the app, each word knows its place in the recording.</p>
+  <div class="tool">
+    <div id="wave" aria-hidden="true"></div>
+    <div id="words"></div>
+    <div class="row"><button class="btn" id="fillers">Remove Fillers</button><button class="btn" id="undo" disabled>Undo</button><span id="len" role="status"></span></div>
+  </div>
+</div></section>
+<section class="band" id="does"><div class="in">
+  <h2>From the meeting to the dubbed video</h2>
+  <div class="jobs">
+    <div><h3>Record any call</h3><p>It records your microphone and the computer’s sound as separate tracks, whatever app the call is in, and shows the text while people talk.</p></div>
+    <div><h3>Know who said what</h3><p>It tells up to eight people apart. An AI on your computer proposes corrections for misheard words, which you accept or refuse, and writes the summary, decisions and tasks.</p></div>
+    <div><h3>Speak in a cloned voice</h3><p>Select 5 to 15 seconds of one person and type what the voice should say. Only clone people who agreed to it. The voice model is not for commercial use.</p></div>
+    <div><h3>Dub a video</h3><p>It translates between Portuguese, English, Spanish and Italian, and speaks each line in the speaker’s own voice, in time with the picture. The picture itself is copied untouched.</p></div>
+  </div>
+</div></section>
+<section class="band amber" id="downloads"><div class="in">
+  <h2>Start with one file, add the rest if you want it</h2>
+  <div class="sizes" id="sizes"></div>
+  <p style="margin-top:32px">After these downloads the work happens offline. You can remove each model in the app, and Settings can remove the whole program with what it left behind.</p>
+</div></section>
+<section class="band"><div class="in">
+  <h2>Good to know before you download</h2>
+  <div class="facts">
+    <div><h3>Speed</h3><p>Transcribing ran 48 to 73 times faster than the recording on a Ryzen 5 5600X, without a graphics card. Voices and the AI work best with one that has 8 GB.</p></div>
+    <div><h3>Windows</h3><p>Windows may warn that it does not know the program, because it is not signed. The release page has the checksum of each file.</p></div>
+    <div><h3>Linux</h3><p>Run <code>chmod +x</code> on the file first. Voices are made on the processor there, which is slow. It was tried on Wayland inside WSL, not yet on GNOME, KDE or X11.</p></div>
+  </div>
+</div></section>
+</main>
+<footer class="band dark" style="padding-block:44px"><div class="in">
+  <p>Licensed under AGPL-3.0. Its small voice server for Linux also speaks for the Discord bot <a href="https://github.com/vensauro/lobao-falador">lobao-falador</a>.</p>
+  <div><a href="https://github.com/vensauro/cyber-transcript-app">Source code</a> &nbsp; <a href="https://github.com/vensauro/cyber-transcript-app/releases">All versions</a> &nbsp; <a href="https://github.com/vensauro/cyber-transcript-app/issues">Report a problem</a></div>
+</div></footer>
+<script>
+{
+const $=id=>document.getElementById(id);
+$('sizes').innerHTML=[['The app, with transcription',127,'127 MB','Transcribes Portuguese, English, Spanish and Italian from the first start.'],['Who speaks',103,'103 MB','Tells people apart.'],['Voices',945,'945 MB','Clones voices, and dubs together with the next one.'],['Writing, with its engine',4230,'4.2 GB','Corrections, notes and translation. A model that LM Studio already has is used where it is.']]
+.map(([n,v,s,t])=>`<div class="size"><b>${n}</b><div class="bar"><i style="width:${v/4230*80}%"></i>${s}</div><p>${t}</p></div>`).join('');
+const text='So, um, the first two minutes are, uh, too quiet, and I can, um, fix them today.'.split(' ');
+const filler=w=>/^(um|uh),?$/.test(w);
+let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const parts=text.map(w=>({w,n:3+w.replace(/\W/g,'').length*2,off:false}));
+let past=[];
+$('wave').innerHTML=parts.map((p,k)=>`<span data-k="${k}" style="flex:${p.n} 1 0">${Array.from({length:p.n},(_,i)=>`<i style="height:${(8+(35+55*rnd())*Math.sin(Math.PI*(i+.6)/(p.n+.2))).toFixed()}%"></i>`).join('')}</span>`).join('');
+$('words').innerHTML=parts.map((p,k)=>`<button data-k="${k}" aria-pressed="false">${p.w}</button>`).join('');
+const spans=[...$('wave').children],btns=[...$('words').children];
+const secs=()=>parts.reduce((s,p)=>s+(p.off?0:p.n*.055),0).toFixed(1);
+const full=secs();
+const draw=()=>{parts.forEach((p,k)=>{spans[k].classList.toggle('off',p.off);btns[k].setAttribute('aria-pressed',p.off)});$('undo').disabled=!past.length;$('fillers').disabled=!parts.some(p=>filler(p.w)&&!p.off);$('len').textContent=secs()===full?`${full} seconds`:`${secs()} seconds, from ${full}`};
+const change=f=>{past.push(parts.map(p=>p.off));f();draw()};
+btns.forEach((b,k)=>{b.onclick=()=>change(()=>parts[k].off=!parts[k].off);
+const mark=on=>()=>{spans[k].classList.toggle('on',on);b.classList.toggle('on',on)};b.onmouseenter=b.onfocus=mark(true);b.onmouseleave=b.onblur=mark(false)});
+$('fillers').onclick=()=>change(()=>parts.forEach(p=>{if(filler(p.w))p.off=true}));
+$('undo').onclick=()=>{past.pop().forEach((o,k)=>parts[k].off=o);draw()};
+draw();
+}
+</script>
+</body>
+</html>

@@ -488,7 +488,7 @@ The old Tauri editor had one region and a CROP button. The new one:
 4. Generate each line at the exact slot length (`T_override` with `postproc = false`).
 5. Place lines on a dub track in the editor, regenerate any single line, then export audio or video.
 
-## Discord bot (lobao-falador)
+## Discord bot ([lobao-falador](https://github.com/vensauro/lobao-falador))
 
 The Python bot calls a patched `omnivoice.cpp` server at `POST 127.0.0.1:8080/v1/audio/speech`.
 
