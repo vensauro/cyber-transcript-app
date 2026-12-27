@@ -57,7 +57,13 @@ pub struct Tts {
 /// `OV_STATUS_CANCELLED`.
 pub const CANCELLED: c_int = -5;
 
+/// `ggml_backend_dev_type`.
+pub const GPU: c_int = 1;
+pub const IGPU: c_int = 2;
+
 unsafe extern "C" {
+    pub fn ggml_backend_dev_by_type(kind: c_int) -> *mut c_void;
+    pub fn ggml_backend_dev_description(dev: *mut c_void) -> *const c_char;
     pub fn ov_last_error() -> *const c_char;
     pub fn ov_audio_free(a: *mut Audio);
     pub fn ov_init_default_params(p: *mut Init);

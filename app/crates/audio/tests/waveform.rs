@@ -61,7 +61,7 @@ fn reads_layouts() {
 #[test]
 fn rejects_what_it_cannot_read() {
     assert!(open("x", b"hello").is_err());
-    assert!(open("24", &header(1, 1, 48_000, 24, &[0; 6], false)).is_err());
+    assert!(open("8", &header(1, 1, 48_000, 8, &[0; 6], false)).is_err());
     assert!(open("ch0", &header(1, 0, 48_000, 16, &[0; 4], false)).is_err());
 }
 
@@ -145,4 +145,21 @@ fn loudness_is_right_at_every_zoom() {
     near(4_096..20_480, 0.3536);
     near(28_672..45_056, 0.03536);
     near(0..960_000, 0.2513);
+}
+
+#[test]
+fn reads_24_bits() {
+    let data = [[0, 0, 0x40], [0, 0, 0xC0], [1, 0, 0]].concat();
+    let w = open("24", &header(1, 1, 48_000, 24, &data, false)).unwrap();
+    let mut x = vec![];
+    w.each(0..9, |s| x.push(s));
+    assert_eq!((w.frames(), x), (3, vec![0.5, -0.5, 1.0 / 8_388_608.0]));
+}
+
+#[test]
+fn empty_channels_do_not_make_a_voice_quiet() {
+    let p = file("eight", &header(1, 8, 48_000, 16, &pcm(&[13_107, 6_554, 0, 0, 0, 0, 0, 0].repeat(48_000)), false));
+    let x = ct_audio::voice(&p, 24_000).unwrap();
+    assert!(x.len() == 24_000 && (x[12_000] - 0.3).abs() < 0.01, "{}", x[12_000]);
+    fs::remove_file(p).unwrap();
 }

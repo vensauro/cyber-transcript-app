@@ -6,6 +6,7 @@ use std::{fs::File, io, ops::Range, path::Path};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sample {
     I16,
+    I24,
     F32,
 }
 
@@ -48,7 +49,12 @@ impl Wav {
     }
 
     fn frame_bytes(&self) -> usize {
-        self.channels * if self.sample == Sample::I16 { 2 } else { 4 }
+        self.channels
+            * match self.sample {
+                Sample::I16 => 2,
+                Sample::I24 => 3,
+                Sample::F32 => 4,
+            }
     }
 
     /// Calls `f` with every sample of `frames` (all channels), in [-1, 1].
@@ -65,6 +71,11 @@ impl Wav {
             Sample::I16 => {
                 for b in bytes.as_chunks::<2>().0 {
                     f(f32::from(i16::from_le_bytes(*b)) / 32768.0);
+                }
+            }
+            Sample::I24 => {
+                for b in bytes.as_chunks::<3>().0 {
+                    f((i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0);
                 }
             }
             Sample::F32 => {
@@ -104,8 +115,9 @@ fn parse(b: &[u8]) -> io::Result<Layout> {
                 }
                 let sample = match (tag, u16_at(body + 14)) {
                     (1, 16) => Sample::I16,
+                    (1, 24) => Sample::I24,
                     (3, 32) => Sample::F32,
-                    _ => return Err(bad("only 16-bit and 32-bit float WAV are supported")),
+                    _ => return Err(bad("only 16-bit, 24-bit and 32-bit float WAV are supported")),
                 };
                 let (channels, rate) = (u16_at(body + 2) as usize, u32_at(body + 4));
                 if channels == 0 || rate == 0 {
